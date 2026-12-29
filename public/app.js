@@ -116,6 +116,7 @@ const state = {
   frameStats: new Map(),
   blockStatisticsCache: new WeakMap(),
   referenceStateCache: new WeakMap(),
+  referenceStateOpen: false,
   overlay: null,
   blockOverlaySnapshotId: null,
   blockOverlayStore: null,
@@ -1516,7 +1517,7 @@ function renderTimeline() {
   const usageNote = summary.showExistingFrame ? "Displays an already decoded picture; no new prediction blocks."
     : usage ? `Usage: ${usage.interBlocks} inter / ${usage.totalBlocks} luma blocks. ${usage.unknownBlocks ? `${usage.unknownBlocks} blocks have unknown reference usage. ` : ""}Compound blocks count toward both references.`
       : "Block usage unavailable — a listed candidate does not prove that any block uses it.";
-  referenceMap.innerHTML = `<details class="reference-state-panel" open><summary>Reference state · selected F${selectedFrame.decodeIndex}${unresolvedSlots.length ? ` · ${unresolvedSlots.length} unresolved` : ""}</summary>
+  referenceMap.innerHTML = `<details class="reference-state-panel"${state.referenceStateOpen ? " open" : ""}><summary>Reference state · selected F${selectedFrame.decodeIndex}${unresolvedSlots.length ? ` · ${unresolvedSlots.length} unresolved` : ""}</summary>
     <p class="reference-context">${escapeHtml(currentPictureDescription(referenceState))}</p>
     <p class="reference-usage-legend"><span class="reference-forward" title="Forward reference group: LAST, LAST2, LAST3, GOLDEN">● FWD used</span><span class="reference-backward" title="Backward reference group: BWDREF, ALTREF2, ALTREF">● BWD used</span><span>Dashed outline = selected mapping, not block usage</span></p>
     <div class="reference-tables"><section><h4>Named references · 7 fixed entries</h4><table><thead><tr><th>Reference name</th><th>Points to</th><th>Blocks</th></tr></thead><tbody>${namedBindings.map((entry) => `<tr data-named-reference="${entry.reference}" class="${usage?.counts[entry.reference] && entry.status === "mapped" ? `reference-used reference-${entry.direction}` : ""}"><td>${entry.status === "mapped" ? `<button class="reference-name" type="button" data-reference-binding="${entry.reference}" data-reference-slot="${entry.slot}" aria-pressed="false">${entry.name}</button>` : `<span class="reference-name">${entry.name}</span>`}<small>R${entry.reference}</small></td><td>${entry.slot == null ? entry.status === "not-applicable" ? "Not used" : "Unresolved" : `→ DPB[${entry.slot}]`}</td><td>${usageCell(entry)}</td></tr>`).join("")}</tbody></table></section>
@@ -1538,6 +1539,10 @@ function renderTimeline() {
       <dt>Header OBU</dt><dd>OBU means Open Bitstream Unit. The ID here identifies the coded picture’s header, not its frame number. A packet can contain multiple picture headers and other OBUs, so the same F number with different header OBU IDs can mean different pictures.</dd>
     </dl></details></details>`;
   elements.timeline.after(referenceMap);
+  const referenceDetails = referenceMap.querySelector(".reference-state-panel");
+  referenceDetails?.addEventListener?.("toggle", () => {
+    state.referenceStateOpen = Boolean(referenceDetails.open);
+  });
   referenceMap.querySelectorAll("[data-reference-frame]").forEach((button) => button.addEventListener("click", () => selectFrame(Number(button.dataset.referenceFrame))));
   const highlightDpb = (slot, scroll = false) => {
     const aliases = namedBindings.filter((entry) => entry.slot === slot);

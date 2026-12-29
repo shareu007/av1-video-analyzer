@@ -72,7 +72,9 @@ function runPacketProbe(
     });
     if (fromBuffer) {
       child.stdin.on("error", (error) => {
-        if (error.code !== "EPIPE") finish(error);
+        if (!["EPIPE", "EOF", "ECONNRESET", "ERR_STREAM_DESTROYED", "ERR_STREAM_WRITE_AFTER_END"].includes(error.code)) {
+          finish(error);
+        }
       });
       child.stdin.end(input);
     }

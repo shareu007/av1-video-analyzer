@@ -17,6 +17,8 @@ on:
       - "feat/**"
     paths:
       - "desktop/**"
+      - "src/**"
+      - "public/**"
       - ".github/workflows/build-windows-desktop.yml"
   release:
     types: [published]
@@ -60,6 +62,10 @@ jobs:
       - name: Stage backend and runtime resources
         working-directory: desktop
         run: node scripts/stage-resources.mjs
+
+      - name: Smoke-test bundled Windows FFmpeg frame preview
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.bundle_runtime }}
+        run: node desktop/scripts/smoke-bundled-preview.mjs
 
       - name: Build Tauri Windows installers (NSIS + MSI)
         working-directory: desktop

@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import os from "node:os";
@@ -602,20 +602,70 @@ export function analyzeGuiJsonInWorker(
   });
 }
 
-export function decodeFramePreview(
+const PIPE_CLOSE_ERROR_CODES = new Set([
+  "EPIPE", "EOF", "ECONNRESET", "ERR_STREAM_DESTROYED", "ERR_STREAM_WRITE_AFTER_END",
+]);
+
+function isIsoBmffBuffer(input) {
+  if (input.length < 12) return false;
+  const boxType = input.toString("ascii", 4, 8);
+  return ["ftyp", "moov", "mdat", "free", "wide", "skip", "styp"].includes(boxType);
+}
+
+async function withMediaInput(input, temporaryDirectory, runner) {
+  if (!isIsoBmffBuffer(input)) {
+    return runner("pipe:0", true);
+  }
+  const tempDir = await mkdtemp(path.join(temporaryDirectory, "av1scope-media-"));
+  const tempPath = path.join(tempDir, "input.mp4");
+  try {
+    await writeFile(tempPath, input);
+    return await runner(tempPath, false);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function wrapMediaToolError(error, fallbackMessage) {
+  if (error?.statusCode) return error;
+  const wrapped = new Error(
+    error?.code === "ENOENT"
+      ? "FFmpeg executable was not found"
+      : (typeof error?.message === "string" && error.message.trim().length > 0
+        ? error.message.trim().replace(/\s+/g, " ").slice(0, 400)
+        : fallbackMessage),
+  );
+  if (error?.code === "ENOENT") {
+    wrapped.statusCode = 503;
+    wrapped.code = "FFMPEG_NOT_FOUND";
+  } else if (/timed out/i.test(wrapped.message)) {
+    wrapped.statusCode = 504;
+    wrapped.code = "FFMPEG_TIMEOUT";
+  } else {
+    wrapped.statusCode = 422;
+    wrapped.code = "FFMPEG_DECODE_FAILED";
+  }
+  return wrapped;
+}
+
+export async function decodeFramePreview(
   input,
   frameIndex,
-  { ffmpegPath = "ffmpeg", timeoutMs = 5000, signal = null } = {},
+  { ffmpegPath = "ffmpeg", timeoutMs = 15000, signal = null, temporaryDirectory = os.tmpdir() } = {},
 ) {
   if (!Buffer.isBuffer(input)) throw new TypeError("decodeFramePreview expects a Buffer");
   if (!Number.isInteger(frameIndex) || frameIndex < 0) throw new RangeError("frame index must be non-negative");
-  return new Promise((resolve, reject) => {
+  if (signal?.aborted) throw new Error("FFmpeg preview cancelled");
+  return withMediaInput(input, temporaryDirectory, (inputSpec, usePipe) => new Promise((resolve, reject) => {
     const args = [
-      "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
-      "-vf", `select=eq(n\\,${frameIndex})`, "-vsync", "0", "-frames:v", "1",
+      "-hide_banner", "-loglevel", "error", "-i", inputSpec,
+      "-vf", `select=eq(n\\,${frameIndex})`, "-fps_mode", "passthrough", "-frames:v", "1",
       "-f", "image2pipe", "-vcodec", "png", "pipe:1",
     ];
-    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(ffmpegPath, args, {
+      stdio: [usePipe ? "pipe" : "ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
     const output = [];
     const errors = [];
     let errorSize = 0;
@@ -625,6 +675,7 @@ export function decodeFramePreview(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
       if (error) reject(error); else resolve(value);
     };
     const timer = setTimeout(() => {
@@ -662,27 +713,33 @@ export function decodeFramePreview(
         finish(null, Buffer.concat(output, outputSize));
       }
     });
-    child.stdin.on("error", (error) => {
-      if (error.code !== "EPIPE") finish(error);
-    });
-    child.stdin.end(input);
-  });
+    if (usePipe) {
+      child.stdin.on("error", (error) => {
+        if (!PIPE_CLOSE_ERROR_CODES.has(error.code)) finish(error);
+      });
+      child.stdin.end(input);
+    }
+  }));
 }
 
-export function analyzeFrameLuma(
+export async function analyzeFrameLuma(
   input,
   frameIndex,
-  { ffmpegPath = "ffmpeg", timeoutMs = 5000, signal = null } = {},
+  { ffmpegPath = "ffmpeg", timeoutMs = 15000, signal = null, temporaryDirectory = os.tmpdir() } = {},
 ) {
   if (!Buffer.isBuffer(input)) throw new TypeError("analyzeFrameLuma expects a Buffer");
   if (!Number.isInteger(frameIndex) || frameIndex < 0) throw new RangeError("frame index must be non-negative");
-  return new Promise((resolve, reject) => {
+  if (signal?.aborted) throw new Error("FFmpeg luma analysis cancelled");
+  return withMediaInput(input, temporaryDirectory, (inputSpec, usePipe) => new Promise((resolve, reject) => {
     const args = [
-      "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
-      "-vf", `select=eq(n\\,${frameIndex}),format=gray`, "-vsync", "0", "-frames:v", "1",
+      "-hide_banner", "-loglevel", "error", "-i", inputSpec,
+      "-vf", `select=eq(n\\,${frameIndex}),format=gray`, "-fps_mode", "passthrough", "-frames:v", "1",
       "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
     ];
-    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(ffmpegPath, args, {
+      stdio: [usePipe ? "pipe" : "ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
     const histogram = Array(256).fill(0);
     let sampleCount = 0;
     let sum = 0;
@@ -694,6 +751,7 @@ export function analyzeFrameLuma(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
       if (error) reject(error); else resolve(value);
     };
     const timer = setTimeout(() => {
@@ -744,11 +802,13 @@ export function analyzeFrameLuma(
         });
       }
     });
-    child.stdin.on("error", (error) => {
-      if (error.code !== "EPIPE") finish(error);
-    });
-    child.stdin.end(input);
-  });
+    if (usePipe) {
+      child.stdin.on("error", (error) => {
+        if (!PIPE_CLOSE_ERROR_CODES.has(error.code)) finish(error);
+      });
+      child.stdin.end(input);
+    }
+  }));
 }
 
 async function serveStatic(requestPath, response, publicDirectory) {
@@ -1480,9 +1540,14 @@ export function createGuiServer({
         const frameIndex = Number(url.searchParams.get("frame") ?? 0);
         const controller = new AbortController();
         request.once("aborted", () => controller.abort());
-        const png = await decodeFramePreview(input, frameIndex, {
-          ffmpegPath, signal: controller.signal,
-        });
+        let png;
+        try {
+          png = await decodeFramePreview(input, frameIndex, {
+            ffmpegPath, signal: controller.signal, temporaryDirectory,
+          });
+        } catch (error) {
+          throw wrapMediaToolError(error, "frame preview decoding failed");
+        }
         response.writeHead(200, {
           "content-type": "image/png",
           "content-length": png.length,
@@ -1497,9 +1562,15 @@ export function createGuiServer({
         const frameIndex = Number(url.searchParams.get("frame") ?? 0);
         const controller = new AbortController();
         request.once("aborted", () => controller.abort());
-        sendJson(response, 200, await analyzeFrameLuma(input, frameIndex, {
-          ffmpegPath, signal: controller.signal,
-        }));
+        let stats;
+        try {
+          stats = await analyzeFrameLuma(input, frameIndex, {
+            ffmpegPath, signal: controller.signal, temporaryDirectory,
+          });
+        } catch (error) {
+          throw wrapMediaToolError(error, "frame luma analysis failed");
+        }
+        sendJson(response, 200, stats);
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/validate-overlay") {
@@ -1511,9 +1582,15 @@ export function createGuiServer({
         const input = await readRequestBody(request);
         const controller = new AbortController();
         request.once("aborted", () => controller.abort());
-        sendJson(response, 200, await traceAv1Headers(input, {
-          ffmpegPath, signal: controller.signal,
-        }));
+        let trace;
+        try {
+          trace = await traceAv1Headers(input, {
+            ffmpegPath, signal: controller.signal,
+          });
+        } catch (error) {
+          throw wrapMediaToolError(error, "FFmpeg header trace failed");
+        }
+        sendJson(response, 200, trace);
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/compare-frame") {
@@ -1522,9 +1599,15 @@ export function createGuiServer({
         const frameIndex = Number(url.searchParams.get("frame") ?? 0);
         const controller = new AbortController();
         request.once("aborted", () => controller.abort());
-        sendJson(response, 200, await compareVideoFrames(reference, candidate, frameIndex, {
-          ffmpegPath, signal: controller.signal,
-        }));
+        let comparison;
+        try {
+          comparison = await compareVideoFrames(reference, candidate, frameIndex, {
+            ffmpegPath, signal: controller.signal,
+          });
+        } catch (error) {
+          throw wrapMediaToolError(error, "frame comparison failed");
+        }
+        sendJson(response, 200, comparison);
         return;
       }
       if (request.method !== "GET" && request.method !== "HEAD") {

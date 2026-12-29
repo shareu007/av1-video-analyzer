@@ -21,7 +21,7 @@ const RUNTIME_DEST = path.join(DESKTOP_DIR, "src-tauri", "resources", "runtime")
 
 const DEFAULT_NODE_VERSION = process.env.AV1SCOPE_NODE_VERSION || "22.14.0";
 const DEFAULT_FFMPEG_URL = process.env.AV1SCOPE_FFMPEG_URL
-  || "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip";
+  || "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-8.1.zip";
 
 function parseArgs(argv) {
   const options = {
