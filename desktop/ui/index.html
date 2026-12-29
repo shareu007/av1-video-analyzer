@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>AV1Scope · Starting…</title>
+    <style>
+      :root {
+        --bg: #0d1117;
+        --panel: #161b22;
+        --border: #30363d;
+        --text: #e6edf3;
+        --muted: #8b949e;
+        --accent: #38bdf8;
+        --danger: #f85149;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .card {
+        width: min(560px, calc(100vw - 48px));
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 28px 32px;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-bottom: 16px;
+      }
+      .badge {
+        width: 40px;
+        height: 40px;
+        border-radius: 10px;
+        background: linear-gradient(135deg, #0ea5e9, #2563eb);
+        display: grid;
+        place-items: center;
+        font-weight: 700;
+        font-size: 14px;
+        letter-spacing: 0.04em;
+        color: #fff;
+        flex-shrink: 0;
+      }
+      h1 {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 600;
+      }
+      .subtitle {
+        margin: 3px 0 0;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .status-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-top: 18px;
+        font-size: 14px;
+      }
+      .spinner {
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 2px solid rgba(56, 189, 248, 0.25);
+        border-top-color: var(--accent);
+        animation: spin 0.8s linear infinite;
+        flex-shrink: 0;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .error-box {
+        display: none;
+        margin-top: 18px;
+        padding: 14px 16px;
+        border-radius: 8px;
+        border: 1px solid rgba(248, 81, 73, 0.45);
+        background: rgba(248, 81, 73, 0.08);
+      }
+      .error-box.visible {
+        display: block;
+      }
+      .error-title {
+        color: var(--danger);
+        font-weight: 600;
+        font-size: 14px;
+        margin: 0 0 8px;
+      }
+      .error-message {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--text);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .meta {
+        margin-top: 12px;
+        font-size: 12px;
+        color: var(--muted);
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      .actions {
+        display: none;
+        margin-top: 18px;
+        gap: 10px;
+      }
+      .actions.visible {
+        display: flex;
+      }
+      button {
+        appearance: none;
+        border: 1px solid var(--border);
+        background: #21262d;
+        color: var(--text);
+        border-radius: 6px;
+        padding: 8px 16px;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      button.primary {
+        background: #0284c7;
+        border-color: #0ea5e9;
+        color: #fff;
+      }
+      button:hover {
+        filter: brightness(1.1);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card" role="status" aria-live="polite">
+      <div class="header">
+        <div class="badge" aria-hidden="true">AV1</div>
+        <div>
+          <h1>AV1Scope</h1>
+          <p class="subtitle">AV1 Bitstream Analyzer · Desktop</p>
+        </div>
+      </div>
+
+      <div class="status-row" id="loading-row">
+        <div class="spinner" aria-hidden="true"></div>
+        <span id="status-text">Starting local analysis service…</span>
+      </div>
+
+      <div class="error-box" id="error-box" role="alert">
+        <p class="error-title">Unable to start AV1Scope backend</p>
+        <p class="error-message" id="error-message"></p>
+        <div class="meta" id="error-meta"></div>
+      </div>
+
+      <div class="actions" id="actions">
+        <button class="primary" id="retry-btn" type="button">Retry</button>
+      </div>
+    </main>
+
+    <script>
+      const statusText = document.getElementById("status-text");
+      const loadingRow = document.getElementById("loading-row");
+      const errorBox = document.getElementById("error-box");
+      const errorMessage = document.getElementById("error-message");
+      const errorMeta = document.getElementById("error-meta");
+      const actions = document.getElementById("actions");
+      const retryBtn = document.getElementById("retry-btn");
+
+      function renderState(status) {
+        if (!status) return;
+        if (status.state === "ready" && status.url) {
+          statusText.textContent = "Opening workspace…";
+          window.location.replace(status.url);
+          return;
+        }
+        if (status.state === "failed") {
+          loadingRow.style.display = "none";
+          errorBox.classList.add("visible");
+          actions.classList.add("visible");
+          errorMessage.textContent = status.error || "Unknown startup error.";
+          const details = [];
+          if (status.nodeSource) details.push(`Node runtime: ${status.nodeSource}`);
+          if (status.ffmpegSource) details.push(`FFmpeg runtime: ${status.ffmpegSource}`);
+          if (status.backendRoot) details.push(`Backend root: ${status.backendRoot}`);
+          if (status.stderrTail) details.push(`\n--- stderr ---\n${status.stderrTail}`);
+          errorMeta.textContent = details.join("\n");
+          return;
+        }
+        loadingRow.style.display = "flex";
+        errorBox.classList.remove("visible");
+        actions.classList.remove("visible");
+        statusText.textContent = status.message || "Starting local analysis service…";
+      }
+
+      async function pollStatus() {
+        const tauri = window.__TAURI__;
+        if (!tauri || !tauri.core) return;
+        try {
+          const status = await tauri.core.invoke("get_backend_status");
+          renderState(status);
+          if (status && status.state === "starting") {
+            setTimeout(pollStatus, 250);
+          }
+        } catch (err) {
+          renderState({ state: "failed", error: String(err) });
+        }
+      }
+
+      retryBtn.addEventListener("click", async () => {
+        const tauri = window.__TAURI__;
+        if (!tauri || !tauri.core) return;
+        renderState({ state: "starting", message: "Restarting local analysis service…" });
+        try {
+          await tauri.core.invoke("retry_backend_start");
+          pollStatus();
+        } catch (err) {
+          renderState({ state: "failed", error: String(err) });
+        }
+      });
+
+      window.addEventListener("DOMContentLoaded", () => {
+        const tauri = window.__TAURI__;
+        if (tauri && tauri.event) {
+          tauri.event.listen("backend-status", (event) => {
+            renderState(event.payload);
+          });
+        }
+        pollStatus();
+      });
+    </script>
+  </body>
+</html>

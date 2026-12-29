@@ -615,7 +615,7 @@ export function decodeFramePreview(
       "-vf", `select=eq(n\\,${frameIndex})`, "-vsync", "0", "-frames:v", "1",
       "-f", "image2pipe", "-vcodec", "png", "pipe:1",
     ];
-    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     const output = [];
     const errors = [];
     let errorSize = 0;
@@ -682,7 +682,7 @@ export function analyzeFrameLuma(
       "-vf", `select=eq(n\\,${frameIndex}),format=gray`, "-vsync", "0", "-frames:v", "1",
       "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
     ];
-    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     const histogram = Array(256).fill(0);
     let sampleCount = 0;
     let sum = 0;

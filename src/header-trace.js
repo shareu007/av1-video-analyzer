@@ -41,7 +41,7 @@ export function traceAv1Headers(
       "-hide_banner", "-loglevel", "info", "-i", "pipe:0",
       "-map", "0:v:0", "-c", "copy", "-bsf:v", "trace_headers", "-f", "null", "-",
     ];
-    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "ignore", "pipe"] });
+    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
     const chunks = [];
     let size = 0;
     let settled = false;

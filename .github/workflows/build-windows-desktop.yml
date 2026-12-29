@@ -1,0 +1,76 @@
+name: Build Windows Desktop (Tauri)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_runtime:
+        description: "Bundle portable Node.js 22 + LGPL FFmpeg inside the Windows installer"
+        type: boolean
+        default: true
+      node_runtime_version:
+        description: "Portable Node.js version to bundle (win-x64)"
+        type: string
+        default: "22.14.0"
+  push:
+    branches:
+      - "main"
+      - "feat/**"
+    paths:
+      - "desktop/**"
+      - ".github/workflows/build-windows-desktop.yml"
+  release:
+    types: [published]
+
+jobs:
+  build-windows:
+    name: Build Windows NSIS & MSI Installers
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop/src-tauri -> target"
+
+      - name: Install Tauri CLI
+        working-directory: desktop
+        run: npm install
+
+      - name: Run Rust desktop unit tests
+        working-directory: desktop
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Fetch portable Windows Node.js + LGPL FFmpeg runtime
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.bundle_runtime }}
+        working-directory: desktop
+        env:
+          AV1SCOPE_NODE_VERSION: ${{ inputs.node_runtime_version || '22.14.0' }}
+        run: node scripts/fetch-windows-runtime.mjs
+
+      - name: Stage backend and runtime resources
+        working-directory: desktop
+        run: node scripts/stage-resources.mjs
+
+      - name: Build Tauri Windows installers (NSIS + MSI)
+        working-directory: desktop
+        run: npm run build:win
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AV1Scope-Windows-x64-${{ (github.event_name != 'workflow_dispatch' || inputs.bundle_runtime) && 'standalone' || 'lightweight' }}
+          path: |
+            desktop/src-tauri/target/release/bundle/nsis/*.exe
+            desktop/src-tauri/target/release/bundle/msi/*.msi
+            desktop/src-tauri/target/release/av1scope-desktop.exe
+          if-no-files-found: error

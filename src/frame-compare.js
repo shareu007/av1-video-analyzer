@@ -10,7 +10,7 @@ function decodeGrayFrame(input, frameIndex, { ffmpegPath, timeoutMs, signal }) {
       "-vf", `select=eq(n\\,${frameIndex}),format=gray`, "-vsync", "0", "-frames:v", "1",
       "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
     ];
-    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     const output = [];
     const errors = [];
     let outputSize = 0;

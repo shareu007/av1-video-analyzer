@@ -1,0 +1,21 @@
+{
+  "name": "av1scope-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tauri 2 Windows desktop shell for AV1Scope",
+  "type": "module",
+  "scripts": {
+    "stage": "node scripts/stage-resources.mjs",
+    "stage:clean": "node scripts/stage-resources.mjs --clean",
+    "fetch:runtime:win": "node scripts/fetch-windows-runtime.mjs",
+    "dev": "tauri dev",
+    "build": "node scripts/stage-resources.mjs && tauri build",
+    "build:win": "node scripts/stage-resources.mjs && tauri build --bundles nsis,msi",
+    "build:win:bundle": "node scripts/fetch-windows-runtime.mjs && node scripts/stage-resources.mjs && tauri build --bundles nsis,msi",
+    "check:rust": "cargo check --manifest-path src-tauri/Cargo.toml",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

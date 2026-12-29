@@ -32,7 +32,9 @@
     "gui:check": "node bin/av1scope-gui.mjs --check",
     "native:build": "node scripts/build-native.mjs",
     "native:build:ffmpeg": "node scripts/build-ffmpeg-bundle.mjs",
-    "native:build:inspection": "node scripts/build-libaom-inspection.mjs"
+    "native:build:inspection": "node scripts/build-libaom-inspection.mjs",
+    "desktop:stage": "node desktop/scripts/stage-resources.mjs",
+    "desktop:check": "cargo check --manifest-path desktop/src-tauri/Cargo.toml"
   },
   "engines": {
     "node": ">=20"

@@ -29,6 +29,7 @@ export function probeGuiTool(command, {
     try {
       child = spawnImpl(command, ["-version"], {
         stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
       });
     } catch (error) {
       resolve({ available: false, errorCode: error.code ?? "SPAWN_FAILED" });

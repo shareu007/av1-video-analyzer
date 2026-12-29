@@ -18,7 +18,10 @@ function runPacketProbe(
       "-show_entries", "stream=index,codec_name,width,height,time_base:packet=stream_index,pts,dts,pos,size,flags",
       "-of", "json", fromBuffer ? "pipe:0" : input,
     ];
-    const child = spawn(ffprobePath, args, { stdio: [fromBuffer ? "pipe" : "ignore", "pipe", "pipe"] });
+    const child = spawn(ffprobePath, args, {
+      stdio: [fromBuffer ? "pipe" : "ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
     const output = [];
     const errors = [];
     let outputSize = 0;
