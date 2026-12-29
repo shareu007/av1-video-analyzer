@@ -113,6 +113,7 @@ const state = {
   inspectorSections: new Map(),
   showSuperblockGrid: false,
   previews: new Map(),
+  thumbnails: new Map(),
   frameStats: new Map(),
   blockStatisticsCache: new WeakMap(),
   referenceStateCache: new WeakMap(),
@@ -1065,6 +1066,8 @@ async function analyzeFile(file) {
       if (preview.status === "ready") URL.revokeObjectURL(preview.url);
     }
     state.previews.clear();
+    state.thumbnails.clear();
+    abortOperations("thumbnails");
     state.previewView = {};
     state.previewZoom = "fit";
     state.frameStats.clear();
@@ -1134,6 +1137,9 @@ async function analyzeFile(file) {
     setDiagnosticsExpanded(report.summary.errorCount > 0 || report.summary.warningCount > 0);
     renderAll();
     if (snapshotId) void loadSnapshotManifest(snapshotId);
+    if (state.report.frames.length > 0 && state.health?.capabilities?.framePreview === true) {
+      void loadTimelineThumbnails();
+    }
   } catch (error) {
     const message = analysisErrorMessage(error);
     if (message) showToast(`Analysis failed: ${message}`);
@@ -1453,6 +1459,58 @@ function exportFilteredFrameTable(format) {
   showToast(`Exported ${rows.length} ${state.snapshotOnly ? "batch" : "filtered"} frames`);
 }
 
+async function loadTimelineThumbnails() {
+  if (!state.bytes || !state.report?.frames?.length) return;
+  const controller = replaceController("thumbnails");
+  const count = Math.min(state.report.frames.length, 60);
+  try {
+    const response = await fetch(`/api/thumbnails?count=${count}&width=144`, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: state.bytes,
+      signal: controller.signal,
+    });
+    if (!response.ok || state.controllers.get("thumbnails") !== controller) return;
+    const payload = await response.json();
+    if (state.controllers.get("thumbnails") !== controller) return;
+    for (const item of payload?.thumbnails ?? []) {
+      if (Number.isInteger(item?.index) && typeof item?.dataUrl === "string") {
+        state.thumbnails.set(item.index, item.dataUrl);
+      }
+    }
+    applyTimelineThumbnails();
+  } catch {
+    // Thumbnails are progressive visual enhancement; ignore cancellation or errors.
+  } finally {
+    if (state.controllers.get("thumbnails") === controller) state.controllers.delete("thumbnails");
+  }
+}
+
+function frameThumbnailUrl(frame) {
+  const framePicture = pictureStateIndex()?.frames.get(frame.frameId)?.picture;
+  const previewIndex = framePicture?.previewIndex ?? framePicture?.previewFrameId ?? frame.decodeIndex;
+  if (previewIndex == null) return null;
+  if (state.thumbnails.has(previewIndex)) return state.thumbnails.get(previewIndex);
+  const previewCacheKey = framePicture?.obuId != null ? `picture:${framePicture.obuId}` : frame.frameId;
+  const readyPreview = state.previews.get(previewCacheKey);
+  if (readyPreview?.status === "ready") return readyPreview.url;
+  return null;
+}
+
+function applyTimelineThumbnails() {
+  if (!state.report?.frames?.length) return;
+  const frameById = new Map(state.report.frames.map((frame) => [frame.frameId, frame]));
+  elements.timeline.querySelectorAll("[data-frame-id]").forEach((button) => {
+    const frame = frameById.get(Number(button.dataset.frameId));
+    if (!frame) return;
+    const thumb = frameThumbnailUrl(frame);
+    if (thumb) {
+      button.classList.add("has-thumb");
+      button.style.setProperty("--thumb", `url("${thumb}")`);
+    }
+  });
+}
+
 function renderTimeline() {
   const { report } = state;
   state.timelineCleanup?.();
@@ -1465,6 +1523,7 @@ function renderTimeline() {
   const statisticPoints = new Map(
     (report.frameStatistics?.points ?? []).map((point) => [point.frameId, point]),
   );
+  const pictureIndex = pictureStateIndex();
   const selectedIndex = Math.max(0, report.frames.findIndex(({ frameId }) => frameId === state.selectedFrameId));
   const windowStart = Math.max(0, Math.min(selectedIndex - 30, report.frames.length - 80));
   const selectedFrame = report.frames[selectedIndex];
@@ -1480,8 +1539,10 @@ function renderTimeline() {
     .map((frame) => {
       const hasDiagnostic = diagnosticsForFrame(frame.frameId).some(({ severity }) => severity === "error" || severity === "fatal" || severity === "warning");
       const frameType = displayedFrameSummary(report, frame)?.frameTypeName?.replace("_FRAME", "") ?? "FRAME";
+      const packetPictures = pictureIndex?.frames.get(frame.frameId)?.packetPictures ?? [];
+      const picTag = packetPictures.length > 1 ? ` · ${packetPictures.length}p` : "";
       const references = [...new Set(displayedFrameSummary(report, frame)?.referenceFrameIds?.filter((id) => id !== null) ?? [])];
-      const relation = references.length ? `Reference candidates in packets ${references.map((id) => `F${id}`).join(", ")}` : "Intra / random access";
+      const relation = references.length ? `Refs: ${references.map((id) => `F${id}`).join(", ")}` : "Intra";
       const active = frame.frameId === state.selectedFrameId;
       const referenceTone = referenceUsageTone(referenceState?.bindings?.filter((entry) => entry.frameId === frame.frameId), usage);
       const point = statisticPoints.get(frame.frameId);
@@ -1489,9 +1550,11 @@ function renderTimeline() {
         ? "" : ` · ${formatDuration(point.durationSeconds)}`;
       const bitrate = point?.bitrateBitsPerSecond === null || point?.bitrateBitsPerSecond === undefined
         ? "" : ` · ${formatBitrate(point.bitrateBitsPerSecond)}`;
-      return `<button type="button" class="frame-card ${active ? "active" : ""} ${targets.some((target) => target.frameId === frame.frameId) ? "is-reference" : ""} ${referenceTone ? `reference-${referenceTone}` : ""} ${hasDiagnostic ? "error" : ""} ${point?.keyframe ? "keyframe" : ""}" data-frame-id="${frame.frameId}" aria-pressed="${active}" tabindex="${active ? 0 : -1}" title="${escapeHtml(`PTS ${frame.timestamp}${timing} · ${relation}${bitrate} · ${frame.obuIds.length} OBU${hasDiagnostic ? " · Issues found" : ""}`)}"><b>${frame.decodeIndex} · ${escapeHtml(frameType)}</b><span>${formatBytes(frame.declaredSize)}${hasDiagnostic ? " · !" : ""}</span></button>`;
+      const thumb = frameThumbnailUrl(frame);
+      const thumbStyle = thumb ? ` style="--thumb:url(&quot;${escapeHtml(thumb)}&quot;)"` : "";
+      return `<button type="button" class="frame-card ${thumb ? "has-thumb" : ""} ${active ? "active" : ""} ${targets.some((target) => target.frameId === frame.frameId) ? "is-reference" : ""} ${referenceTone ? `reference-${referenceTone}` : ""} ${hasDiagnostic ? "error" : ""} ${point?.keyframe ? "keyframe" : ""}" data-frame-id="${frame.frameId}" aria-pressed="${active}" tabindex="${active ? 0 : -1}"${thumbStyle} title="${escapeHtml(`Packet F${frame.decodeIndex} · PTS ${frame.timestamp}${timing} · ${relation}${bitrate}${packetPictures.length > 1 ? ` · ${packetPictures.length} coded pictures` : ""}${hasDiagnostic ? " · Issues found" : ""}`)}"><b>${frame.decodeIndex} · ${escapeHtml(frameType)}</b><span>${formatBytes(frame.declaredSize)}${picTag}${hasDiagnostic ? " · !" : ""}</span></button>`;
     })
-    .join("")}</div><svg class="timeline-reference-arcs" aria-label="Reference candidate packets; solid arrows are used by blocks, dashed arrows are unused or unverified"></svg></div>`;
+    .join("")}</div><svg class="timeline-reference-arcs" preserveAspectRatio="none" aria-label="Reference candidate packets"></svg></div>`;
   elements.timeline.querySelectorAll("[data-frame-id]").forEach((button) => {
     button.addEventListener("click", () => selectFrame(Number(button.dataset.frameId)));
   });
@@ -1516,7 +1579,7 @@ function renderTimeline() {
   };
   const usageNote = summary.showExistingFrame ? "Displays an already decoded picture; no new prediction blocks."
     : usage ? `Usage: ${usage.interBlocks} inter / ${usage.totalBlocks} luma blocks. ${usage.unknownBlocks ? `${usage.unknownBlocks} blocks have unknown reference usage. ` : ""}Compound blocks count toward both references.`
-      : "Block usage unavailable — a listed candidate does not prove that any block uses it.";
+      : "Block usage unavailable.";
   referenceMap.innerHTML = `<details class="reference-state-panel"${state.referenceStateOpen ? " open" : ""}><summary>Reference state · selected F${selectedFrame.decodeIndex}${unresolvedSlots.length ? ` · ${unresolvedSlots.length} unresolved` : ""}</summary>
     <p class="reference-context">${escapeHtml(currentPictureDescription(referenceState))}</p>
     <p class="reference-usage-legend"><span class="reference-forward" title="Forward reference group: LAST, LAST2, LAST3, GOLDEN">● FWD used</span><span class="reference-backward" title="Backward reference group: BWDREF, ALTREF2, ALTREF">● BWD used</span><span>Dashed outline = selected mapping, not block usage</span></p>
@@ -1529,15 +1592,8 @@ function renderTimeline() {
       const usedLabel = tone === "mixed" ? "FWD + BWD used" : tone === "backward" ? "BWD used" : "FWD used";
       return `<tr data-dpb-row="${slot}" class="${refreshed ? "dpb-refreshed" : ""} ${tone ? `reference-used reference-${tone}` : ""}"><td><button class="dpb-slot" type="button" data-dpb-slot="${slot}" aria-pressed="false">DPB[${slot}]</button>${tone ? `<small class="reference-use-label">${usedLabel}</small>` : ""}</td><td>${pictureLink(before, before?.frameId)}</td><td>${unchanged ? `<span class="dpb-unchanged">Unchanged</span>` : `${refreshed ? '<span class="dpb-refresh-label">↻ Updated</span>' : ""}${pictureLink(after, after?.frameId)}`}</td></tr>`;
     }).join("")}</tbody></table></section></div>
-    <output class="dpb-focus-readout" data-dpb-focus="" aria-live="polite">${summary.showExistingFrame ? "Display source · no new prediction" : "Select a named reference or DPB slot to follow its pointers."}</output>
-    <p class="reference-note">${escapeHtml(usageNote)} Arrows separate FWD / BWD groups within each packet: solid = used / display source; dashed = unused or unverified.</p>
-    <details class="reference-help"><summary>How to read frames, references and OBU IDs</summary><dl>
-      <dt>F5·shown / F5·H1</dt><dd>F5 is timeline packet 5, not necessarily one coded picture. “shown” is its displayed picture; H1, H2… are hidden pictures in decode order within that packet. Hidden pictures are not displayed immediately, but may be shown later.</dd>
-      <dt>INTER / INTRA</dt><dd>INTER takes samples from another coded picture, even if both pictures belong to F5. INTRA uses neighbours in the same picture. ← names the source; BI means compound prediction with two predictors.</dd>
-      <dt>Usage colours / selection outline</dt><dd>Blue marks used forward-group references (LAST through GOLDEN); orange marks used backward-group references (BWDREF through ALTREF). FWD/BWD are AV1 reference groups, not the left/right direction of a timeline arrow. Both can point into the same packet. The dashed outline only follows your selected DPB mapping, including aliases that have zero used blocks.</dd>
-      <dt>7 named references → 8 DPB slots → pictures</dt><dd>LAST_FRAME, LAST2_FRAME, LAST3_FRAME, GOLDEN_FRAME, BWDREF_FRAME, ALTREF2_FRAME and ALTREF_FRAME are the fixed names for R1–R7. The frame header maps each name to DPB[0]–DPB[7]. Several names can point to the same slot. The left list uses the DPB before decoding; the right list also shows which stored pictures are replaced after decoding. A name is not a permanent DPB index and does not guarantee a fixed timeline distance. Unresolved means the named mapping is unavailable; it is not an empty DPB slot.</dd>
-      <dt>Header OBU</dt><dd>OBU means Open Bitstream Unit. The ID here identifies the coded picture’s header, not its frame number. A packet can contain multiple picture headers and other OBUs, so the same F number with different header OBU IDs can mean different pictures.</dd>
-    </dl></details></details>`;
+    <output class="dpb-focus-readout" data-dpb-focus="" aria-live="polite">${summary.showExistingFrame ? "Display source · no new prediction" : "Select a named reference or DPB slot to inspect mapping."}</output>
+    <p class="reference-note">${escapeHtml(usageNote)}</p></details>`;
   elements.timeline.after(referenceMap);
   const referenceDetails = referenceMap.querySelector(".reference-state-panel");
   referenceDetails?.addEventListener?.("toggle", () => {
@@ -1579,6 +1635,7 @@ function renderTimeline() {
       return { ...target, x: center(target.frameId) + offset };
     }), bounds.width);
     svg.setAttribute("viewBox", `0 0 ${bounds.width} 80`);
+    svg.setAttribute("preserveAspectRatio", "none");
     svg.innerHTML = `<defs>${["forward", "backward", "unknown", "display"].map((direction) => `<marker id="timeline-ref-${direction}" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7 Z" fill="var(--reference-${direction})"/></marker>`).join("")}</defs>${arcs.map((arc, index) => {
       const { bindings, used, verified, direction } = arc;
       const status = summary.showExistingFrame ? "display source" : used ? "used by blocks" : verified ? "unused candidate" : "candidate; usage unknown";
@@ -1587,7 +1644,7 @@ function renderTimeline() {
       const label = `F${arc.frame.decodeIndex} · ${group}${arc.frameId === selectedFrame.frameId ? " · other picture" : ""}`;
       const routes = bindings.map((entry) => `${REFERENCE_NAMES[entry.reference - 1] ?? "Display"} → DPB[${entry.slot}]`);
       return `<g data-reference-direction="${direction}" data-reference-target="${arc.frameId}"><title>${escapeHtml(`${pictures || label}: ${status}; ${group} group; ${routes.join(", ")}`)}</title><path d="${arc.path}" fill="none" stroke="var(--reference-${direction})" stroke-width="${used ? 2 : 1}"${used ? "" : ' stroke-dasharray="4 3"'} marker-end="url(#timeline-ref-${direction})"/><text x="${arc.end + 6}" y="${22 + index * 8}" fill="var(--reference-${direction})" font-size="10">${escapeHtml(label)}</text></g>`;
-    }).join("")}${arcs.length ? "" : `<text x="12" y="25" fill="#a8bbcc" font-size="11">${summary.frameTypeName === "KEY_FRAME" || summary.frameTypeName === "INTRA_ONLY_FRAME" ? "Intra frame · no temporal dependencies" : "No resolved temporal dependencies"}</text>`}`;
+    }).join("")}${arcs.length ? "" : `<text x="12" y="25" fill="var(--muted)" font-size="11">${summary.frameTypeName === "KEY_FRAME" || summary.frameTypeName === "INTRA_ONLY_FRAME" ? "Intra frame · no temporal dependencies" : "No resolved temporal dependencies"}</text>`}`;
   };
   const arrowFrame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(drawArrows) : null;
   const observer = track && typeof ResizeObserver !== "undefined" ? new ResizeObserver(drawArrows) : null;
@@ -1666,14 +1723,20 @@ function obuMatches(obu) {
   );
 }
 
-function obuButton(obu) {
+function obuButton(obu, pictureInfo = null) {
   const active = state.selection?.kind === "obu" && state.selection.id === obu.obuId;
-  return `<button type="button" role="option" aria-selected="${active}" tabindex="${active ? 0 : -1}" class="tree-item ${active ? "active" : ""}" data-obu-id="${obu.obuId}"><span class="node-icon">▣</span><span class="node-copy"><strong>${escapeHtml(humanType(obu.type))}</strong><small>OBU ${obu.obuId} · ${escapeHtml(obu.syntaxStatus)}</small></span><span class="node-size">${obu.byteRange.length} B</span></button>`;
+  const picRole = pictureInfo?.summary?.showExistingFrame
+    ? " · Show Existing"
+    : pictureInfo?.picture
+      ? pictureInfo.picture.hidden ? ` · Hidden H${pictureInfo.picture.hiddenIndex}` : " · Shown"
+      : "";
+  return `<button type="button" role="option" aria-selected="${active}" tabindex="${active ? 0 : -1}" class="tree-item ${active ? "active" : ""}" data-obu-id="${obu.obuId}"><span class="node-icon">▣</span><span class="node-copy"><strong>${escapeHtml(humanType(obu.type))}${escapeHtml(picRole)}</strong><small>OBU ${obu.obuId} · ${escapeHtml(obu.syntaxStatus)}</small></span><span class="node-size">${obu.byteRange.length} B</span></button>`;
 }
 
 function renderStructure() {
   const { report } = state;
   const groups = [];
+  const pictureIndex = pictureStateIndex();
   const selectedFrame = report.frames.find(({ frameId }) => frameId === state.selectedFrameId);
   const allFrames = state.showAllFrames || Boolean(state.filter) || !selectedFrame;
   elements.structureScopeLabel.textContent = state.filter ? "Search all frames" : allFrames ? "All frames" : `Frame ${selectedFrame.decodeIndex}`;
@@ -1684,11 +1747,13 @@ function renderStructure() {
         .map((id) => obuById.get(id))
         .filter((obu) => obu && obuMatches(obu));
       if (frameObus.length === 0) continue;
-      groups.push(`<section class="tree-group"><div class="tree-label">Frame ${frame.decodeIndex} · PTS ${escapeHtml(frame.timestamp)}</div>${frameObus.map(obuButton).join("")}</section>`);
+      const packetPictures = pictureIndex?.frames.get(frame.frameId)?.packetPictures ?? [];
+      const picSummary = packetPictures.length > 1 ? ` · ${packetPictures.length} pictures` : "";
+      groups.push(`<section class="tree-group"><div class="tree-label">Frame ${frame.decodeIndex} · PTS ${escapeHtml(frame.timestamp)}${picSummary}</div>${frameObus.map((obu) => obuButton(obu, pictureIndex?.obus.get(obu.obuId) ?? null)).join("")}</section>`);
     }
   } else {
     const obus = report.obus.filter(obuMatches);
-    if (obus.length) groups.push(`<section class="tree-group"><div class="tree-label">Raw OBU sequence</div>${obus.map(obuButton).join("")}</section>`);
+    if (obus.length) groups.push(`<section class="tree-group"><div class="tree-label">Raw OBU sequence</div>${obus.map((obu) => obuButton(obu)).join("")}</section>`);
   }
   elements.structureTree.innerHTML = groups.join("") || `<div class="panel-empty compact"><span class="empty-icon">⌕</span><p>No matching OBU or fields</p></div>`;
   elements.structureTree.querySelectorAll("[data-obu-id]").forEach((button) => {
@@ -1712,6 +1777,7 @@ function renderStructure() {
     structureItems[0].tabIndex = 0;
   }
   bindRovingNavigation(elements.structureTree, "[data-obu-id]", "vertical");
+  elements.structureTree.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 }
 
 function selectedObu() {
@@ -1839,15 +1905,21 @@ function renderOverview(obu) {
     : state.frameChartMetric === "duration"
       ? `total ${formatDuration(statistics?.durationSeconds)}`
       : `avg ${formatBytes(Math.round(statistics?.frameSizeBytes?.average ?? 0))}`;
-  const frameChart = chartPoints.length ? `<section class="analysis-card frame-chart"><header><h3>${chartLabel}</h3><div class="chart-controls"><span>${chartSummary}${statistics?.pointsDownsampled ? " · sampled" : ""}</span><label>Metric <select data-frame-chart-metric><option value="size" ${state.frameChartMetric === "size" ? "selected" : ""}>Size</option><option value="bitrate" ${state.frameChartMetric === "bitrate" ? "selected" : ""}>Bitrate</option><option value="duration" ${state.frameChartMetric === "duration" ? "selected" : ""}>Duration</option></select></label></div></header><div class="chart-bars">${chartPoints.map((point) => {
-    const height = Math.max(3, (chartValue(point) / chartMaximum) * 100);
+  const formatChartAxis = (value) => {
+    if (state.frameChartMetric === "bitrate") return formatBitrate(value);
+    if (state.frameChartMetric === "duration") return formatDuration(value);
+    return formatBytes(Math.round(value));
+  };
+  const frameChart = chartPoints.length ? `<section class="analysis-card frame-chart"><header><h3>${chartLabel}</h3><div class="chart-controls"><span>${chartSummary}${statistics?.pointsDownsampled ? " · sampled" : ""}</span><label>Metric <select data-frame-chart-metric><option value="size" ${state.frameChartMetric === "size" ? "selected" : ""}>Size</option><option value="bitrate" ${state.frameChartMetric === "bitrate" ? "selected" : ""}>Bitrate</option><option value="duration" ${state.frameChartMetric === "duration" ? "selected" : ""}>Duration</option></select></label></div></header><div class="chart-plot"><div class="chart-y-axis" aria-hidden="true"><span>${escapeHtml(formatChartAxis(chartMaximum))}</span><span>${escapeHtml(formatChartAxis(chartMaximum / 2))}</span><span>0</span></div><div class="chart-bars">${chartPoints.map((point) => {
+    const rawHeight = (chartValue(point) / chartMaximum) * 100;
+    const height = Number.isFinite(rawHeight) ? Math.max(2, Math.min(100, rawHeight)) : 2;
     const valueLabel = state.frameChartMetric === "bitrate"
       ? formatBitrate(point.bitrateBitsPerSecond)
       : state.frameChartMetric === "duration"
         ? formatDuration(point.durationSeconds)
         : formatBytes(point.sizeBytes);
-    return `<button type="button" data-overview-frame="${point.frameId}" class="chart-bar ${point.keyframe ? "keyframe" : ""} ${point.frameId === state.selectedFrameId ? "active" : ""}" style="--height:${height}%" title="Frame ${point.frameId} · ${point.frameType ?? "UNKNOWN"} · ${valueLabel} · GOP ${point.gopIndex ?? "—"}"><i></i><span>${point.frameId}</span></button>`;
-  }).join("")}</div></section>` : "";
+    return `<button type="button" data-overview-frame="${point.frameId}" class="chart-bar ${point.keyframe ? "keyframe" : ""} ${point.frameId === state.selectedFrameId ? "active" : ""}" style="--height:${height.toFixed(1)}%" title="Packet F${point.frameId} · ${point.frameType ?? "UNKNOWN"} · ${valueLabel} · GOP ${point.gopIndex ?? "—"}"><span class="chart-bar-track"><i></i></span><span>${point.frameId}</span></button>`;
+  }).join("")}</div></div></section>` : "";
   const demux = state.report.provenance?.demux;
   const demuxImplementation = typeof demux === "string"
     ? demux
@@ -2822,9 +2894,24 @@ async function renderFramePreview() {
     stage.style.aspectRatio = `${width} / ${height}`;
     const fitWidth = `min(100%, ${width / height * 65}vh, ${width / height * 600}px)`;
     stage.style.width = state.previewZoom === "fit" ? fitWidth : `${width * Number(state.previewZoom)}px`;
-    stage.parentElement.insertAdjacentHTML("beforebegin", `<div class="preview-toolbar"><label>Mode <select id="analysis-mode">${modes.map((mode) => `<option value="${mode.id}" ${mode.id === activeMode.id ? "selected" : ""} ${mode.available ? "" : "disabled"} title="${escapeHtml(mode.note)}">${mode.label}${mode.available ? "" : " — unavailable"}</option>`).join("")}</select></label><label>Zoom <select id="preview-zoom">${previewZoomOptions()}</select></label><button id="preview-reset" class="secondary-button" type="button">Reset view</button><span>Wheel to zoom · Drag to pan · Click to inspect · Double-click to fit</span></div><p class="mode-description">${activeMode.id !== state.analysisMode ? "Requested mode has no data for this frame. Showing the decoded picture. " : ""}${escapeHtml(activeMode.note)}</p>`);
-    elements.viewportContent.querySelector("#analysis-mode").addEventListener("change", (event) => {
-      const mode = modes.find(({ id }) => id === event.target.value);
+    const vpaTabModes = [
+      ["yuv", "YUV"],
+      ["coding-flow", "Partition"],
+      ["predictions", "Prediction"],
+      ["simple-motion", "Motion (MV)"],
+      ["info-overlays", "QP"],
+      ["residuals", "Residuals"],
+    ];
+    const modeById = new Map(modes.map((mode) => [mode.id, mode]));
+    const modePills = `<div class="vpa-mode-tabs" role="tablist" aria-label="Analysis mode">${vpaTabModes.map(([id, label]) => {
+      const mode = modeById.get(id);
+      const available = Boolean(mode?.available);
+      const selected = activeMode.id === id;
+      return `<button type="button" role="tab" class="vpa-mode-tab ${selected ? "active" : ""}" data-vpa-mode="${id}" aria-selected="${selected}" ${available ? "" : "disabled"} title="${escapeHtml(mode?.note ?? label)}">${label}</button>`;
+    }).join("")}</div>`;
+    stage.parentElement.insertAdjacentHTML("beforebegin", `<div class="preview-toolbar">${modePills}<label hidden>Mode <select id="analysis-mode">${modes.map((mode) => `<option value="${mode.id}" ${mode.id === activeMode.id ? "selected" : ""} ${mode.available ? "" : "disabled"} title="${escapeHtml(mode.note)}">${mode.label}${mode.available ? "" : " — unavailable"}</option>`).join("")}</select></label><label>Zoom <select id="preview-zoom" title="Wheel to zoom · Drag to pan · Double-click to fit">${previewZoomOptions()}</select></label><button id="preview-reset" class="secondary-button" type="button" title="Reset zoom and pan">Reset</button></div>${hasBlocks && activeMode.id !== "yuv" ? `<p class="mode-description">${escapeHtml(activeMode.note)}</p>` : ""}`);
+    const applyModeChange = (modeId) => {
+      const mode = modes.find(({ id }) => id === modeId);
       if (!mode?.available) return;
       state.analysisMode = mode.id;
       state.showMotionVectors = mode.id === "simple-motion";
@@ -2832,6 +2919,12 @@ async function renderFramePreview() {
       renderFramePreview();
       const obu = selectedObu();
       if (obu) renderInspector(obu, selectedNode(), state.selectedBlock);
+    };
+    elements.viewportContent.querySelector("#analysis-mode").addEventListener("change", (event) => {
+      applyModeChange(event.target.value);
+    });
+    elements.viewportContent.querySelectorAll("[data-vpa-mode]").forEach((button) => {
+      button.addEventListener("click", () => applyModeChange(button.dataset.vpaMode));
     });
     elements.viewportContent.querySelector("#preview-zoom").addEventListener("change", (event) => {
       state.previewPanCleanup?.zoomTo(event.target.value);
@@ -2886,6 +2979,7 @@ async function renderFramePreview() {
     if (state.controllers.get("preview") !== controller) return;
     const url = URL.createObjectURL(blob);
     state.previews.set(cacheKey, { status: "ready", url });
+    applyTimelineThumbnails();
   } catch (error) {
     if (state.controllers.get("preview") !== controller) return;
     if (error.name === "AbortError") state.previews.delete(cacheKey);
@@ -3537,7 +3631,26 @@ elements.structureFilter.addEventListener("input", () => {
   state.filter = elements.structureFilter.value.trim();
   if (state.report) renderStructure();
 });
-elements.themeButton.addEventListener("click", () => document.documentElement.classList.toggle("light"));
+function applyTheme(isLight) {
+  document.documentElement.classList.toggle("light", isLight);
+  const meta = document.querySelector?.('meta[name="color-scheme"]');
+  if (meta) meta.setAttribute("content", isLight ? "light" : "dark");
+  try {
+    globalThis.localStorage?.setItem("av1scope-theme", isLight ? "light" : "dark");
+  } catch {
+    // Ignore storage unavailability in restricted contexts.
+  }
+}
+try {
+  if (globalThis.localStorage?.getItem("av1scope-theme") === "light") {
+    applyTheme(true);
+  }
+} catch {
+  // Ignore storage unavailability.
+}
+elements.themeButton.addEventListener("click", () => {
+  applyTheme(!document.documentElement.classList.contains("light"));
+});
 elements.exportButton.addEventListener("click", () => {
   if (!state.report) return;
   const blob = new Blob([`${JSON.stringify(state.report, null, 2)}\n`], { type: "application/json" });

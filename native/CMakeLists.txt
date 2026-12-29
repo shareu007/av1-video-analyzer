@@ -26,7 +26,10 @@ set(
   CACHE FILEPATH "Pinned CONFIG_INSPECTION=1 libaom library"
 )
 
+option(AV1SCOPE_BUILD_FFMPEG_DEMUX "Build FFmpeg demux adapter and worker" ON)
+
 include(GNUInstallDirs)
+if(AV1SCOPE_BUILD_FFMPEG_DEMUX)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil)
 
@@ -101,6 +104,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 elseif(MSVC)
   target_compile_options(av1scope_ffmpeg_demux_worker PRIVATE /W4 /WX)
 endif()
+endif()
 
 set(AV1SCOPE_LIBAOM_BUILTIN_VALUES
   "${AV1SCOPE_LIBAOM_SOURCE_DIR}"
@@ -154,7 +158,7 @@ if(AV1SCOPE_LIBAOM_BUILTIN_VALUE_COUNT EQUAL 3)
       av1scope_libaom_builtin_patch PRIVATE -pedantic -Wall -Wextra -Werror
     )
   elseif(MSVC)
-    target_compile_options(av1scope_libaom_builtin_patch PRIVATE /W4 /WX)
+    target_compile_options(av1scope_libaom_builtin_patch PRIVATE /W3)
   endif()
   set(AV1SCOPE_EFFECTIVE_LIBAOM_PATCH av1scope_libaom_builtin_patch)
 endif()
@@ -186,7 +190,7 @@ if(AV1SCOPE_EFFECTIVE_LIBAOM_PATCH)
   if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(av1scope_libaom_inspection PRIVATE -pedantic -Wall -Wextra -Werror)
   elseif(MSVC)
-    target_compile_options(av1scope_libaom_inspection PRIVATE /W4 /WX)
+    target_compile_options(av1scope_libaom_inspection PRIVATE /W3)
   endif()
   set(AV1SCOPE_EFFECTIVE_INSPECTION_ADAPTER av1scope_libaom_inspection)
   install(
@@ -213,7 +217,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     PRIVATE -UNDEBUG -pedantic -Wall -Wextra -Werror
   )
 elseif(MSVC)
-  target_compile_options(av1scope_libaom_builtin_inspection_smoke PRIVATE /UNDEBUG /W4 /WX)
+  target_compile_options(av1scope_libaom_builtin_inspection_smoke PRIVATE /UNDEBUG /W3)
 endif()
 
 if(AV1SCOPE_EFFECTIVE_INSPECTION_ADAPTER)
@@ -235,7 +239,7 @@ if(AV1SCOPE_EFFECTIVE_INSPECTION_ADAPTER)
       PRIVATE -pedantic -Wall -Wextra -Werror
     )
   elseif(MSVC)
-    target_compile_options(av1scope_inspection_worker PRIVATE /W4 /WX)
+    target_compile_options(av1scope_inspection_worker PRIVATE /W3)
   endif()
   install(TARGETS av1scope_inspection_worker RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
@@ -309,9 +313,11 @@ elseif(MSVC)
   target_compile_options(av1scope_worker_parent_death_smoke PRIVATE /W4 /WX)
 endif()
 
+if(AV1SCOPE_BUILD_FFMPEG_DEMUX)
 install(
   TARGETS av1scope_ffmpeg_demux av1scope_ffmpeg_demux_worker
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
+endif()
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

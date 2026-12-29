@@ -19,6 +19,8 @@ on:
       - "desktop/**"
       - "src/**"
       - "public/**"
+      - "native/**"
+      - "patches/**"
       - ".github/workflows/build-windows-desktop.yml"
   release:
     types: [published]
@@ -58,6 +60,11 @@ jobs:
         env:
           AV1SCOPE_NODE_VERSION: ${{ inputs.node_runtime_version || '22.14.0' }}
         run: node scripts/fetch-windows-runtime.mjs
+
+      - name: Build instrumented libaom v3.12.1 Windows inspection worker
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.bundle_runtime }}
+        working-directory: desktop
+        run: node scripts/build-windows-inspection.mjs
 
       - name: Stage backend and runtime resources
         working-directory: desktop

@@ -811,6 +811,119 @@ export async function analyzeFrameLuma(
   }));
 }
 
+const MAX_THUMBNAIL_COUNT = 80;
+const MAX_THUMBNAIL_STREAM_BYTES = 8 * 1024 * 1024;
+
+function splitMjpegFrames(buffer) {
+  const frames = [];
+  let offset = 0;
+  while (offset < buffer.length - 1) {
+    if (buffer[offset] === 0xff && buffer[offset + 1] === 0xd8) {
+      let end = offset + 2;
+      while (end < buffer.length - 1) {
+        if (buffer[end] === 0xff && buffer[end + 1] === 0xd9) {
+          frames.push(buffer.subarray(offset, end + 2));
+          offset = end + 2;
+          break;
+        }
+        end += 1;
+      }
+      if (end >= buffer.length - 1) break;
+    } else {
+      offset += 1;
+    }
+  }
+  return frames;
+}
+
+export async function decodeFrameThumbnails(
+  input,
+  {
+    count = 60,
+    width = 144,
+    ffmpegPath = "ffmpeg",
+    timeoutMs = 15000,
+    signal = null,
+    temporaryDirectory = os.tmpdir(),
+  } = {},
+) {
+  if (!Buffer.isBuffer(input)) throw new TypeError("decodeFrameThumbnails expects a Buffer");
+  const boundedCount = Math.max(1, Math.min(MAX_THUMBNAIL_COUNT, Math.trunc(Number(count) || 1)));
+  const boundedWidth = Math.max(48, Math.min(240, Math.trunc(Number(width) || 144)));
+  if (signal?.aborted) throw new Error("FFmpeg thumbnails cancelled");
+  return withMediaInput(input, temporaryDirectory, (inputSpec, usePipe) => new Promise((resolve, reject) => {
+    const args = [
+      "-hide_banner", "-loglevel", "error", "-i", inputSpec,
+      "-vf", `scale=${boundedWidth}:-2:flags=fast_bilinear`,
+      "-fps_mode", "passthrough",
+      "-frames:v", String(boundedCount),
+      "-q:v", "6",
+      "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+    ];
+    const child = spawn(ffmpegPath, args, {
+      stdio: [usePipe ? "pipe" : "ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const chunks = [];
+    const errors = [];
+    let totalBytes = 0;
+    let errorSize = 0;
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      if (error) reject(error); else resolve(value);
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(new Error(`FFmpeg thumbnails timed out after ${timeoutMs} ms`));
+    }, timeoutMs);
+    const abort = () => {
+      child.kill("SIGKILL");
+      finish(new Error("FFmpeg thumbnails cancelled"));
+    };
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
+    child.stdout.on("data", (chunk) => {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_THUMBNAIL_STREAM_BYTES) {
+        child.kill("SIGKILL");
+        finish(new Error("decoded thumbnails exceed the output limit"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      if (errorSize >= MAX_PROCESS_ERROR_BYTES) return;
+      const bounded = chunk.subarray(0, MAX_PROCESS_ERROR_BYTES - errorSize);
+      errors.push(bounded);
+      errorSize += bounded.length;
+    });
+    child.on("error", (error) => finish(error));
+    child.on("close", (code) => {
+      if (code !== 0 && totalBytes === 0) {
+        finish(new Error(Buffer.concat(errors).toString("utf8").trim() || `FFmpeg exited with code ${code}`));
+        return;
+      }
+      const frames = splitMjpegFrames(Buffer.concat(chunks, totalBytes));
+      finish(null, {
+        thumbnails: frames.map((jpeg, index) => ({
+          index,
+          dataUrl: `data:image/jpeg;base64,${jpeg.toString("base64")}`,
+        })),
+      });
+    });
+    if (usePipe) {
+      child.stdin.on("error", (error) => {
+        if (!PIPE_CLOSE_ERROR_CODES.has(error.code)) finish(error);
+      });
+      child.stdin.end(input);
+    }
+  }));
+}
+
 async function serveStatic(requestPath, response, publicDirectory) {
   const routePath = requestPath === "/" ? "/index.html" : requestPath;
   let decoded;
@@ -1555,6 +1668,23 @@ export function createGuiServer({
           "x-content-type-options": "nosniff",
         });
         response.end(png);
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/thumbnails") {
+        const input = await readRequestBody(request);
+        const count = Number(url.searchParams.get("count") ?? 60);
+        const width = Number(url.searchParams.get("width") ?? 144);
+        const controller = new AbortController();
+        request.once("aborted", () => controller.abort());
+        let thumbnails;
+        try {
+          thumbnails = await decodeFrameThumbnails(input, {
+            count, width, ffmpegPath, signal: controller.signal, temporaryDirectory,
+          });
+        } catch (error) {
+          throw wrapMediaToolError(error, "frame thumbnail decoding failed");
+        }
+        sendJson(response, 200, thumbnails);
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/frame-stats") {

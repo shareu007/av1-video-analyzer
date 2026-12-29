@@ -450,7 +450,7 @@ export function inspectReportFramesInNativeWorker(input, report, {
   const runAttempt = (attempt) => new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawnImpl(executable, [], { stdio: ["pipe", "pipe", "pipe"] });
+      child = spawnImpl(executable, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     } catch (cause) {
       const error = new NativeInspectionWorkerError("native inspection worker could not start", {
         code: "NATIVE_INSPECTION_SPAWN_FAILED",

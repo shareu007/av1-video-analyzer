@@ -3,6 +3,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include "av1scope_inspection.h"
 #include "av1scope_worker_limits.h"
 #include "av1scope_worker_sandbox.h"
@@ -283,6 +288,12 @@ int main(void) {
   uint64_t index;
   uint32_t worker_sandbox_flags = UINT32_C(0);
 
+#if defined(_WIN32)
+  if (_setmode(_fileno(stdin), _O_BINARY) == -1
+      || _setmode(_fileno(stdout), _O_BINARY) == -1) {
+    return 2;
+  }
+#endif
   if (!write_response_header()) return 3;
   if (!av1scope_apply_worker_limits()) {
     (void)write_record(RESPONSE_ERROR, AV1SCOPE_STATUS_ADAPTER_ERROR_V1, NULL);
