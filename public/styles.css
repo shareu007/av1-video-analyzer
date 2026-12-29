@@ -448,6 +448,25 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .bit-strip { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 9px; }
 .bit { min-width: 22px; height: 24px; display: grid; place-items: center; background: var(--surface-2); border: 1px solid var(--line); border-radius: 2px; color: var(--muted); font: 10px var(--mono); }
 .bit.hot { background: color-mix(in srgb, var(--accent) 16%, var(--surface-2)); color: var(--text); border-color: var(--accent); }
+.inspector-filter { width: 100%; margin-top: 8px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface-2); color: var(--text); font: 10px var(--mono); }
+.inspector-filter:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+.property-group > summary { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.inspector-summary-meta { margin-left: auto; color: var(--muted-2); font: 9px var(--mono); font-weight: 400; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syntax-subgroup { margin-top: 6px; border: 1px solid var(--line-soft); border-radius: 3px; background: var(--surface-2); }
+.syntax-subgroup > summary { padding: 5px 7px; cursor: pointer; list-style: none; display: flex; align-items: center; gap: 5px; color: var(--text); font: 10px var(--sans); font-weight: 600; }
+.syntax-subgroup > summary::-webkit-details-marker { display: none; }
+.syntax-subgroup > summary::before { content: "▸"; color: var(--muted-2); font-size: 9px; }
+.syntax-subgroup[open] > summary::before { content: "▾"; }
+.syntax-subgroup > summary small { margin-left: auto; color: var(--muted-2); font: 9px var(--mono); font-weight: 400; }
+.syntax-tree-list { display: grid; border-top: 1px solid var(--line-soft); background: var(--surface); }
+.syntax-node-row { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: 6px; padding: 4px 7px; border: 0; border-bottom: 1px solid var(--line-soft); background: transparent; color: var(--text); text-align: left; cursor: pointer; font: 10px/1.35 var(--mono); }
+.syntax-node-row:last-child { border-bottom: 0; }
+.syntax-node-row:hover { background: var(--surface-2); }
+.syntax-node-row.active { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); box-shadow: inset 2px 0 var(--accent); }
+.syntax-node-row code { color: var(--muted); font: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syntax-node-row b { color: var(--accent); font-weight: 600; text-align: right; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syntax-node-row small { color: var(--muted-2); font: 8px var(--mono); white-space: nowrap; }
+.syntax-empty-filter { margin: 8px 10px; color: var(--muted); font: 10px var(--mono); }
 
 .diagnostic-header { border-right: 1px solid var(--line-soft); }
 .diagnostic-stats { display: flex; gap: 8px; padding: 0 14px 10px; }

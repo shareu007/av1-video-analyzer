@@ -111,6 +111,7 @@ const state = {
   filter: "",
   showAllFrames: false,
   inspectorSections: new Map(),
+  inspectorFilter: "",
   showSuperblockGrid: false,
   previews: new Map(),
   thumbnails: new Map(),
@@ -1924,28 +1925,23 @@ function analyzeRateControlProfile(report, statistics) {
   const initialDisplayDelay = findNodeValue("sequence_header.initial_display_delay_present_flag") === 1;
 
   const metadataNodes = nodes.filter((node) => typeof node.path === "string" && node.path.startsWith("metadata."));
-  const rcTextMatch = metadataNodes
-    .map((node) => String(node.value ?? ""))
-    .find((text) => /\b(cbr|vbr|crf|cqp|cq|abr|rc_end_usage)\b/i.test(text));
-  const bitstreamRcFlag = rcTextMatch
-    ? `Metadata: ${rcTextMatch.slice(0, 48)}`
-    : "Not signaled (AV1 has no RC flag)";
+  const rcMatch = metadataNodes
+    .map((node) => String(node.value ?? "").match(/\b(cbr|vbr|crf|cqp|cq|abr)\b/i)?.[1]?.toUpperCase() ?? null)
+    .find(Boolean);
+  const rateControlMode = rcMatch ?? "Unknown";
 
   const timingTags = [];
   if (timingPresent) {
-    timingTags.push(equalPictureInterval ? "CFR timing" : "VFR timing");
-    if (decoderModelPresent) timingTags.push(lowDelayMode ? "HRD + low-delay" : "HRD model");
-  } else {
-    timingTags.push("No timing_info / HRD");
+    timingTags.push(equalPictureInterval ? "CFR" : "VFR");
+    if (decoderModelPresent) timingTags.push(lowDelayMode ? "HRD · low-delay" : "HRD");
   }
   if (initialDisplayDelay) timingTags.push("initial_display_delay");
-  const timingHrdSummary = timingTags.join(" · ");
+  const timingHrdSummary = timingTags.length ? timingTags.join(" · ") : "Not present";
 
   const frameSizes = (statistics?.points?.length
     ? statistics.points.map((point) => point.sizeBytes)
     : frames.map((frame) => frame.declaredSize)
   ).filter((value) => Number.isFinite(value) && value >= 0);
-  const frameCount = statistics?.frameCount ?? frames.length;
   const avgSize = frameSizes.length
     ? frameSizes.reduce((sum, value) => sum + value, 0) / frameSizes.length
     : null;
@@ -1956,12 +1952,6 @@ function analyzeRateControlProfile(report, statistics) {
   const avgBitrate = statistics?.averageBitrateBitsPerSecond ?? null;
   const peakRolling = statistics?.peakRollingBitrateBitsPerSecond ?? null;
   const peakToAvgBitrate = avgBitrate > 0 && peakRolling > 0 ? peakRolling / avgBitrate : null;
-
-  const gopRecords = statistics?.gop?.records ?? [];
-  const gopBitrates = gopRecords
-    .map((record) => record.averageBitrateBitsPerSecond)
-    .filter((value) => Number.isFinite(value) && value > 0);
-  const gopCv = computeCoefficientOfVariation(gopBitrates);
 
   const frameBaseQs = frames
     .map((frame) => frame.headerSummary?.baseQIdx)
@@ -1975,62 +1965,15 @@ function analyzeRateControlProfile(report, statistics) {
   const qMax = baseQValues.length ? Math.max(...baseQValues) : null;
   const qSpread = qMin !== null && qMax !== null ? qMax - qMin : null;
 
-  const durationSeconds = statistics?.durationSeconds ?? null;
-  const gopCount = statistics?.gop?.count ?? 0;
-
-  let estimatedMode = "Insufficient frames";
-  let note = "AV1 sequence headers do not declare CBR/VBR/CRF explicitly; at least 3 frames are needed for statistical estimation.";
-  let confidence = "Low";
-
-  if (frameCount >= 3) {
-    if (baseQValues.length >= 3 && qMax === 0) {
-      estimatedMode = "Lossless (Q = 0)";
-      confidence = "High";
-      note = "All parsed frames report base_q_idx = 0 (coded lossless).";
-    } else if (baseQValues.length >= 3 && qSpread === 0) {
-      estimatedMode = "Constant QP (CQP-like)";
-      confidence = baseQValues.length >= 10 ? "High" : "Medium";
-      note = `Every parsed frame uses the same base_q_idx (${qMin}); AV1 does not signal an explicit CQP flag, so this is inferred from constant quantization.`;
-    } else if (peakToAvgBitrate !== null) {
-      if (peakToAvgBitrate <= 1.15 && (gopCv === null ? (sizeCv !== null && sizeCv <= 0.35) : gopCv <= 0.12)) {
-        estimatedMode = decoderModelPresent && lowDelayMode ? "CBR-like (HRD low-delay)" : "CBR-like";
-        note = "Rolling peak/average bitrate stays within a tight envelope (<= 1.15x) with adaptive base_q_idx, consistent with CBR or tight-buffer rate control.";
-      } else if (peakToAvgBitrate <= 1.5 && (gopCv === null || gopCv <= 0.25)) {
-        estimatedMode = "Constrained VBR / ABR-like";
-        note = "Rolling peak/average bitrate is moderately bounded (<= 1.50x) while frame sizes and base_q_idx vary across frames.";
-      } else {
-        estimatedMode = "VBR / CRF-like";
-        note = "Bitrate and frame size fluctuate freely with scene/frame-type complexity, typical of VBR, CRF, or CQ encoding.";
-      }
-      if (durationSeconds >= 3 && gopCount >= 2) confidence = "High";
-      else if (frameCount >= 10 && (durationSeconds >= 1 || baseQValues.length >= 10)) confidence = "Medium";
-      else confidence = `Low (${frameCount} frames · ${gopCount || 1} GOP)`;
-    } else {
-      if (sizeCv !== null && sizeCv <= 0.25) {
-        estimatedMode = "CBR-like (flat frame sizes)";
-      } else if (sizeCv !== null && sizeCv <= 0.65) {
-        estimatedMode = "Constrained VBR-like";
-      } else {
-        estimatedMode = "VBR / CRF-like";
-      }
-      confidence = frameCount >= 12 ? "Medium (no timestamps)" : `Low (${frameCount} frames · no timestamps)`;
-      note = "Container timestamps are unavailable; classification relies on coded frame size variance and base_q_idx spread.";
-    }
-  }
-
   return {
-    bitstreamRcFlag,
+    rateControlMode,
     timingHrdSummary,
-    estimatedMode,
-    confidence,
     peakToAvgBitrate,
     sizeCv,
     maxToAvgSize,
-    gopCv,
     qMin,
     qMax,
     qSpread,
-    note,
   };
 }
 
@@ -2041,18 +1984,17 @@ function renderRateControlProfile(report, statistics) {
     ? "—"
     : `${profile.sizeCv.toFixed(2)} CV${profile.maxToAvgSize === null ? "" : ` · ${profile.maxToAvgSize.toFixed(1)}x max/avg`}`;
   const qRangeText = profile.qMin === null
-    ? "not parsed"
+    ? "—"
     : profile.qSpread === 0
-      ? `${profile.qMin} (constant)`
-      : `${profile.qMin}–${profile.qMax} (span ${profile.qSpread})`;
-  return `<section class="analysis-card rate-control-card"><header><h3>Rate control &amp; bitrate profile</h3><span class="rc-badge">${escapeHtml(profile.estimatedMode)} · ${escapeHtml(profile.confidence)}</span></header><div class="rc-grid">
-    <div class="metric"><span>Bitstream RC flag</span><b>${escapeHtml(profile.bitstreamRcFlag)}</b></div>
-    <div class="metric"><span>Timing / HRD signaling</span><b>${escapeHtml(profile.timingHrdSummary)}</b></div>
-    <div class="metric"><span>Estimated mode</span><b>${escapeHtml(profile.estimatedMode)}</b></div>
+      ? String(profile.qMin)
+      : `${profile.qMin}–${profile.qMax}`;
+  return `<section class="analysis-card rate-control-card"><header><h3>Rate control &amp; bitrate profile</h3><span class="rc-badge">${escapeHtml(profile.rateControlMode)}</span></header><div class="rc-grid">
+    <div class="metric"><span>Rate control mode</span><b>${escapeHtml(profile.rateControlMode)}</b></div>
+    <div class="metric"><span>Timing / HRD</span><b>${escapeHtml(profile.timingHrdSummary)}</b></div>
     <div class="metric"><span>Peak / avg bitrate</span><b>${escapeHtml(peakRatioText)}</b></div>
     <div class="metric"><span>Frame size variation</span><b>${escapeHtml(sizeSpreadText)}</b></div>
-    <div class="metric"><span>Base Q index (min–max)</span><b>${escapeHtml(qRangeText)}</b></div>
-  </div><p class="metric-note">${escapeHtml(profile.note)}</p></section>`;
+    <div class="metric"><span>Base Q index</span><b>${escapeHtml(qRangeText)}</b></div>
+  </div></section>`;
 }
 
 function renderOverview(obu) {
@@ -3546,11 +3488,195 @@ function renderMotionVectorGuide() {
     </div></details>`;
 }
 
+const AV1_NAMED_REFERENCES = ["LAST", "LAST2", "LAST3", "GOLDEN", "BWDREF", "ALTREF2", "ALTREF"];
+const AV1_PROFILE_NAMES = { 0: "Main", 1: "High", 2: "Professional" };
+
+function formatAv1Level(levelIndex) {
+  if (!Number.isInteger(levelIndex)) return null;
+  if (levelIndex === 31) return "Max";
+  const major = 2 + (levelIndex >> 2);
+  const minor = levelIndex & 3;
+  return `${major}.${minor}`;
+}
+
+function resolveInspectorContextObus(report, obu, frame) {
+  const obus = report?.obus ?? [];
+  let sequenceObu = obu.type.code === 1 ? obu : null;
+  if (!sequenceObu) {
+    for (let i = obus.length - 1; i >= 0; i -= 1) {
+      if (obus[i].type.code === 1 && obus[i].obuId <= obu.obuId) {
+        sequenceObu = obus[i];
+        break;
+      }
+    }
+    sequenceObu ??= obus.find((item) => item.type.code === 1) ?? null;
+  }
+
+  const frameObuIdSet = new Set(frame?.obuIds ?? []);
+  const frameObus = frame ? obus.filter((item) => frameObuIdSet.has(item.obuId)) : [];
+
+  const frameMetadata = frameObus.filter((item) => item.type.code === 5);
+  const metadataObus = obu.type.code === 5
+    ? [obu]
+    : frameMetadata.length
+      ? frameMetadata
+      : obus.filter((item) => item.type.code === 5 && item.obuId <= obu.obuId).slice(-4);
+
+  const frameHeaderObu = obu.frameHeaderSummary || [3, 6, 7].includes(obu.type.code)
+    ? obu
+    : frameObus.find((item) => item.frameHeaderSummary || [3, 6, 7].includes(item.type.code)) ?? null;
+
+  const tileGroupObu = obu.tileGroupSummary || [4, 6].includes(obu.type.code)
+    ? obu
+    : frameObus.find((item) => item.tileGroupSummary || [4, 6].includes(item.type.code)) ?? null;
+
+  return { sequenceObu, metadataObus, frameHeaderObu, tileGroupObu };
+}
+
+function formatSyntaxLeafLabel(path) {
+  const stripped = String(path)
+    .replace(/^(sequence_header|frame_header|frame_obu|tile_group|metadata)\./, "");
+  const refMatch = /^ref_frame_idx\[(\d+)\]$/.exec(stripped);
+  if (refMatch) {
+    const name = AV1_NAMED_REFERENCES[Number(refMatch[1])];
+    return name ? `${stripped} (${name})` : stripped;
+  }
+  return stripped;
+}
+
+function formatSyntaxCodingBadge(item) {
+  if (item.presence === "inferred") return "inferred";
+  if (item.coding && item.bitRange?.lengthBits) return `${item.coding} · ${item.bitRange.lengthBits}b`;
+  return item.coding ?? "";
+}
+
+function classifySequenceSyntaxGroup(path) {
+  const tail = path.replace(/^sequence_header\./, "");
+  if (/^(seq_profile|still_picture|reduced_still_picture_header|operating_points)/.test(tail)) {
+    return "Profile & Operating Points";
+  }
+  if (/^(timing_info|decoder_model|initial_display_delay)/.test(tail)) {
+    return "Timing & Decoder Model (HRD)";
+  }
+  if (/^color_config\./.test(tail)) return "Color Config";
+  if (/^(frame_width|frame_height|max_frame_|use_128x128_superblock|frame_id_numbers|enable_superres)/.test(tail)) {
+    return "Frame Size & Superblock";
+  }
+  return "Sequence Coding Tools";
+}
+
+const SEQUENCE_GROUP_ORDER = [
+  "Profile & Operating Points",
+  "Frame Size & Superblock",
+  "Color Config",
+  "Timing & Decoder Model (HRD)",
+  "Sequence Coding Tools",
+];
+
+function classifyFrameSyntaxGroup(path) {
+  const tail = path.replace(/^(frame_header|frame_obu)\./, "");
+  if (/^(quantization\.|delta_q\.|coded_lossless|all_lossless)/.test(tail)) return "Quantization & QM";
+  if (/^segmentation\./.test(tail)) return "Segmentation";
+  if (/^tile_info\./.test(tail)) return "Tile Info";
+  if (/^(loop_filter\.|delta_lf\.|cdef\.|lr\.|loop_restoration)/.test(tail)) return "Loop Filter, CDEF & Restoration";
+  if (/^(ref_frame_idx|refresh_frame_flags|primary_ref_frame|frame_refs_short_signaling|last_frame_idx|gold_frame_idx|expected_frame_id|order_hint)/.test(tail)) {
+    return "References & DPB";
+  }
+  if (/^(tx_mode|reduced_tx_set|reference_select|skip_mode|global_motion\.|allow_warped_motion|interpolation_filter|is_filter_switchable|is_motion_mode_switchable|allow_high_precision_mv|use_ref_frame_mvs|allow_intrabc)/.test(tail)) {
+    return "Prediction, Motion & Transform";
+  }
+  if (/^(film_grain\.|buffer_removal_time|frame_presentation_time)/.test(tail)) return "Film Grain & Timing";
+  return "Basic & Display";
+}
+
+const FRAME_GROUP_ORDER = [
+  "Basic & Display",
+  "References & DPB",
+  "Quantization & QM",
+  "Segmentation",
+  "Tile Info",
+  "Loop Filter, CDEF & Restoration",
+  "Prediction, Motion & Transform",
+  "Film Grain & Timing",
+];
+
+function summarizeSequenceMeta(seqNodes) {
+  if (!seqNodes.length) return "";
+  const val = (path) => seqNodes.find((item) => item.path === path)?.value;
+  const parts = [];
+  const profile = AV1_PROFILE_NAMES[val("sequence_header.seq_profile")];
+  const level = formatAv1Level(val("sequence_header.operating_points[0].seq_level_idx"));
+  if (profile || level) parts.push(`${profile ?? "Profile ?"}${level ? ` L${level}` : ""}`);
+  const maxW = val("sequence_header.max_frame_width_minus_1");
+  const maxH = val("sequence_header.max_frame_height_minus_1");
+  if (Number.isInteger(maxW) && Number.isInteger(maxH)) parts.push(`${maxW + 1}×${maxH + 1}`);
+  const highBit = val("sequence_header.color_config.high_bitdepth");
+  const twelveBit = val("sequence_header.color_config.twelve_bit");
+  const bits = highBit ? (twelveBit ? 12 : 10) : 8;
+  parts.push(`${bits}-bit`);
+  const use128 = val("sequence_header.use_128x128_superblock");
+  if (use128 !== undefined) parts.push(use128 ? "SB128" : "SB64");
+  return parts.join(" · ");
+}
+
+function summarizeFrameMeta(summary) {
+  if (!summary) return "";
+  if (summary.showExistingFrame) {
+    return `SHOW_EXISTING${summary.frameToShowMapIdx != null ? ` → slot ${summary.frameToShowMapIdx}` : ""}`;
+  }
+  const parts = [];
+  if (summary.frameTypeName) parts.push(summary.frameTypeName.replace("_FRAME", ""));
+  if (summary.baseQIdx !== undefined) parts.push(`Q${summary.baseQIdx}`);
+  if (summary.frameWidth && summary.frameHeight) parts.push(`${summary.frameWidth}×${summary.frameHeight}`);
+  return parts.join(" · ");
+}
+
+function renderSyntaxSubgroups(nodes, groupOrder, classifyFn, selectedNodeId, query, sectionPrefix, defaultOpenGroups = new Set()) {
+  const lowered = query.trim().toLowerCase();
+  const filtered = lowered
+    ? nodes.filter((item) => {
+      const label = formatSyntaxLeafLabel(item.path).toLowerCase();
+      const value = formatSyntaxValue(item.value).toLowerCase();
+      const coding = String(item.coding ?? "").toLowerCase();
+      return item.path.toLowerCase().includes(lowered) || label.includes(lowered) || value.includes(lowered) || coding.includes(lowered);
+    })
+    : nodes;
+  if (!filtered.length) return { html: "", matchCount: 0 };
+
+  const buckets = new Map();
+  for (const item of filtered) {
+    const groupName = classifyFn(item.path);
+    if (!buckets.has(groupName)) buckets.set(groupName, []);
+    buckets.get(groupName).push(item);
+  }
+  const orderedGroups = [
+    ...groupOrder.filter((name) => buckets.has(name)),
+    ...[...buckets.keys()].filter((name) => !groupOrder.includes(name)),
+  ];
+
+  const html = orderedGroups.map((groupName) => {
+    const items = buckets.get(groupName);
+    const key = `${sectionPrefix}:${groupName}`;
+    const containsSelected = selectedNodeId != null && items.some((item) => item.nodeId === selectedNodeId);
+    const open = Boolean(lowered) || containsSelected || (state.inspectorSections.get(key) ?? defaultOpenGroups.has(groupName));
+    const rows = items.map((item) => {
+      const active = item.nodeId === selectedNodeId;
+      const leaf = formatSyntaxLeafLabel(item.path);
+      const value = formatSyntaxValue(item.value);
+      const badge = formatSyntaxCodingBadge(item);
+      return `<button type="button" class="syntax-node-row${active ? " active" : ""}" data-syntax-id="${item.nodeId}" title="${escapeHtml(`${item.path} = ${value}${badge ? ` (${badge})` : ""}`)}"><code>${escapeHtml(leaf)}</code><b>${escapeHtml(value)}</b><small>${escapeHtml(badge)}</small></button>`;
+    }).join("");
+    return `<details class="syntax-subgroup" data-inspector-section="${escapeHtml(key)}"${open ? " open" : ""}><summary>${escapeHtml(groupName)}<small>${items.length}</small></summary><div class="syntax-tree-list">${rows}</div></details>`;
+  }).join("");
+
+  return { html, matchCount: filtered.length };
+}
+
 function renderInspector(obu, node, block = null) {
-  let blockHtml = null;
   const frame = obu.frameId === null ? null : state.report.frames.find(({ frameId }) => frameId === obu.frameId);
   const statisticPoint = frame ? frameStatisticsPoint(frame.frameId) : null;
-  let html = `<div class="inspector-title"><span>${node ? "Syntax field" : `OBU ${obu.obuId}`}</span><h3>${escapeHtml(node?.path ?? humanType(obu.type))}</h3></div>`;
+
+  // Block selection shows only the top-down block/transform hierarchy.
   if (block) {
     const vectors = block.mv.length
       ? block.mv.map((vector, index) => {
@@ -3569,149 +3695,294 @@ function renderInspector(obu, node, block = null) {
         return `MV${index + 1} ${reference}: raw (${vector.x}, ${vector.y}) ${vector.precision ?? "unknown precision"}${pixels}${direction}`;
       }).join(" / ")
       : "—";
-    html = `<div class="inspector-title"><span>Block record</span><h3>Block ${block.blockId} · ${block.width}×${block.height}</h3></div><section class="property-group"><h4>Geometry & coding</h4>${propertyRows([
-      ["Position", `${block.x}, ${block.y}`, true], ["Plane", String(block.plane)],
-      ["Partition", unavailableInspectionValue("partition", block.partition)], ["Segment", block.segmentId], ["Skip", String(block.skip)],
-      ["Mode", unavailableInspectionValue("mode", block.mode)], ["Intra mode", block.intraMode == null ? null : intraPredictionName(block.intraMode)], ["Inter mode", unavailableInspectionValue("mode", block.interMode)],
-      ["MI position", block.miRow === null || block.miRow === undefined
-        ? "—" : `${block.miColumn}, ${block.miRow}`],
-      ["Prediction references", block.refs.map((ref) => `R${ref}`).join(", ") || "—"], ["Motion vectors", unavailableInspectionValue("motion-vector", vectors)],
-      ["Compound type", block.compoundType], ["Q index", unavailableInspectionValue("qindex", block.qindex)],
-      ["Q delta", unavailableInspectionValue("qindex", block.quantDelta)], ["Transform size", unavailableInspectionValue("transform", block.txSize)], ["Transform type", unavailableInspectionValue("transform", block.txType)],
-      ["Non-zero coeffs", unavailableInspectionValue("coefficient", block.coeffNonZero)], ["Filter", unavailableInspectionValue("filter", block.filter)],
-      ["Coeff count / block area", coefficientDensity(block) === null ? null : `${(coefficientDensity(block) * 100).toFixed(2)}%`],
-    ])}</section><section class="property-group"><h4>Inspection provenance</h4>${propertyRows([
-      ["Producer", state.overlay?.provenance?.producer ?? "external"],
-      ["Build", state.overlay?.provenance?.build ?? "—"],
-      ["Inspection features", inspectionCapabilitySummary()?.label ?? "unspecified"],
-    ])}</section>`;
-    blockHtml = html;
+    const blockSections = [
+      {
+        title: "Superblock & Partition",
+        defaultOpen: true,
+        content: propertyRows([
+          ["Position", `${block.x}, ${block.y}`, true],
+          ["Size", `${block.width}×${block.height}`],
+          ["Plane", String(block.plane)],
+          ["MI position", block.miRow === null || block.miRow === undefined ? "—" : `${block.miColumn}, ${block.miRow}`],
+          ["Partition", unavailableInspectionValue("partition", block.partition)],
+          ["Segment", block.segmentId],
+          ["Skip", String(block.skip)],
+        ]),
+      },
+      {
+        title: "Prediction & Motion",
+        defaultOpen: true,
+        content: propertyRows([
+          ["Mode", unavailableInspectionValue("mode", block.mode), true],
+          ["Intra mode", block.intraMode == null ? null : intraPredictionName(block.intraMode)],
+          ["Inter mode", unavailableInspectionValue("mode", block.interMode)],
+          ["Prediction references", block.refs.map((ref) => `R${ref}`).join(", ") || "—"],
+          ["Motion vectors", unavailableInspectionValue("motion-vector", vectors)],
+          ["Compound type", block.compoundType],
+        ]),
+      },
+      {
+        title: "Transform & Quantization",
+        defaultOpen: true,
+        content: propertyRows([
+          ["Transform size", unavailableInspectionValue("transform", block.txSize), true],
+          ["Transform type", unavailableInspectionValue("transform", block.txType)],
+          ["Q index", unavailableInspectionValue("qindex", block.qindex)],
+          ["Q delta", unavailableInspectionValue("qindex", block.quantDelta)],
+          ["Non-zero coeffs", unavailableInspectionValue("coefficient", block.coeffNonZero)],
+          ["Coeff count / block area", coefficientDensity(block) === null ? null : `${(coefficientDensity(block) * 100).toFixed(2)}%`],
+          ["Filter", unavailableInspectionValue("filter", block.filter)],
+        ]),
+      },
+      {
+        title: "Inspection provenance",
+        defaultOpen: false,
+        content: propertyRows([
+          ["Producer", state.overlay?.provenance?.producer ?? "external"],
+          ["Build", state.overlay?.provenance?.build ?? "—"],
+          ["Inspection features", inspectionCapabilitySummary()?.label ?? "unspecified"],
+        ]),
+      },
+    ];
+    elements.inspector.innerHTML = `<div class="inspector-title"><span>Block record</span><h3>Block ${block.blockId} · ${block.width}×${block.height}</h3></div>${blockSections.map((sec) => {
+      const key = `block:${sec.title}`;
+      const open = state.inspectorSections.get(key) ?? sec.defaultOpen;
+      return `<details class="property-group" data-inspector-section="${escapeHtml(key)}"${open ? " open" : ""}><summary>${escapeHtml(sec.title)}</summary><div class="property-content">${sec.content}</div></details>`;
+    }).join("")}`;
+    elements.inspector.querySelectorAll("[data-inspector-section]").forEach((section) => {
+      section.addEventListener("toggle", () => state.inspectorSections.set(section.dataset.inspectorSection, section.open));
+    });
+    return;
   }
+
+  const query = state.inspectorFilter ?? "";
+  const hasQuery = Boolean(query.trim());
+  const modePrefix = node ? "syntax" : "obu";
+  const allNodes = state.report?.syntaxNodes ?? [];
+  const { sequenceObu, metadataObus, frameHeaderObu, tileGroupObu } = resolveInspectorContextObus(state.report, obu, frame);
+  const selectedNodeId = node?.nodeId ?? null;
+
+  const sections = [];
+
   if (node) {
-    html += `<section class="property-group"><h4>Field value</h4>${propertyRows([
-      ["Value", formatSyntaxValue(node.value), true],
-      ["Coding", node.coding],
-      ["Presence", node.presence],
-      ["Bit range", node.bitRange ? `${node.bitRange.startBit} + ${node.bitRange.lengthBits} bits` : "inferred / no source bits"],
-      ["Spec", node.specAnchor],
-    ])}${renderBitStrip(node)}</section>`;
+    sections.push({
+      title: "Field value",
+      meta: formatSyntaxCodingBadge(node),
+      defaultOpen: true,
+      content: `${propertyRows([
+        ["Value", formatSyntaxValue(node.value), true],
+        ["Coding", node.coding],
+        ["Presence", node.presence],
+        ["Bit range", node.bitRange ? `${node.bitRange.startBit} + ${node.bitRange.lengthBits} bits` : "inferred / no source bits"],
+        ["Spec", node.specAnchor],
+      ])}${renderBitStrip(node)}`,
+    });
   }
-  html += `<section class="property-group"><h4>Source range</h4>${propertyRows([
-    ["OBU type", `${obu.type.code} / ${obu.type.name}`, true],
-    ["OBU range", formatRange(obu.byteRange)],
-    ["Header", formatRange(obu.headerRange)],
-    ["Size field", formatRange(obu.sizeFieldRange)],
-    ["Payload", formatRange(obu.payloadRange)],
-    ["Syntax status", obu.syntaxStatus],
-    ["Frame", frame ? `#${frame.decodeIndex} · PTS ${frame.timestamp}` : "raw stream"],
-  ])}</section>`;
-  if (frame) html += `<section class="property-group"><h4>Frame timing & rate</h4>${propertyRows([
-    ["PTS / DTS", `${frame.pts ?? frame.timestamp} / ${frame.dts ?? "—"}`, true],
-    ["Duration", statisticPoint ? `${formatDuration(statisticPoint.durationSeconds)} · ${statisticPoint.durationTicks} ticks (${statisticPoint.durationSource})` : "—"],
-    ["Frame bitrate", formatBitrate(statisticPoint?.bitrateBitsPerSecond)],
-    ["GOP position", statisticPoint ? `GOP ${statisticPoint.gopIndex} · ${statisticPoint.gopFrameIndex + 1}` : "—"],
-    ["Random access", statisticPoint?.keyframe ? `yes · ${statisticPoint.keyframeSource}` : "no"],
-  ])}</section>`;
-  html += `<section class="property-group"><h4>OBU Header</h4>${propertyRows([
-    ["forbidden_bit", String(obu.header.forbiddenBit)],
-    ["extension_flag", String(obu.header.extensionFlag)],
-    ["has_size_field", String(obu.header.hasSizeField)],
-    ["temporal_id", String(obu.header.temporalId ?? "—")],
-    ["spatial_id", String(obu.header.spatialId ?? "—")],
-  ])}</section>`;
-  if (obu.frameHeaderSummary) {
-    const summary = obu.frameHeaderSummary;
-    const references = [...new Set(summary.referenceFrameIds?.filter((id) => id !== null) ?? [])];
-    html += `<section class="property-group"><h4>Frame Header summary</h4>${propertyRows([
-      ["Frame type", summary.frameTypeName, true],
-      ["Coded size", `${summary.frameWidth ?? "?"} × ${summary.frameHeight ?? "?"}`],
-      ["Render size", `${summary.renderWidth ?? "?"} × ${summary.renderHeight ?? "?"}`],
-      ["Refresh slots", summary.refreshFrameFlags === undefined ? "not parsed" : `0x${summary.refreshFrameFlags.toString(16).padStart(2, "0")}`],
-      ["Reference slots", summary.referenceSlotIndices?.join(", ") || "—"],
-      ["Reference frames", references.length ? references.map((id) => `#${id}`).join(", ") : "—"],
-      ["Invalidated slots", summary.invalidatedReferenceSlots?.join(" / ") || "none"],
-      ["Base Q index", summary.baseQIdx === undefined ? "not parsed" : String(summary.baseQIdx), summary.baseQIdx !== undefined],
-      ["Tile layout", summary.tileCols === undefined ? "not parsed" : `${summary.tileCols} × ${summary.tileRows}`],
-      ["Tile size bytes", summary.tileSizeBytes === undefined ? "not parsed" : String(summary.tileSizeBytes)],
-      ["Loop filter Y/U/V", summary.loopFilterLevels?.join(" / ") ?? "not parsed"],
-      ["CDEF presets", summary.cdefBits === undefined ? "not parsed" : String(1 << summary.cdefBits)],
-    ])}</section><section class="property-group"><h4>Segmentation & Tiles</h4>${propertyRows([
-      ["Segmentation", summarizeSegmentation(summary), Boolean(summary.segmentationEnabled)],
-      ["Map / temporal / data", summary.segmentationEnabled ? `${summary.segmentationUpdateMap} / ${summary.segmentationTemporalUpdate} / ${summary.segmentationUpdateData}` : "—"],
-      ["Tile spacing", summary.tileColsLog2 === undefined ? "not parsed" : summary.uniformTiles ? "uniform" : "non-uniform"],
-      ["Tile widths (SB)", summary.tileWidthsSb?.join(" / ") || "—"],
-      ["Tile heights (SB)", summary.tileHeightsSb?.join(" / ") || "—"],
-    ])}</section><section class="property-group"><h4>Loop tools & Transform</h4>${propertyRows([
-      ["Coded / all lossless", `${Boolean(summary.codedLossless)} / ${Boolean(summary.allLossless)}`],
-      ["Restoration Y/U/V", summary.restorationTypes?.join(" / ") ?? "not parsed", Boolean(summary.usesLoopRestoration)],
-      ["Restoration unit", summary.loopRestorationSizes?.join(" / ") || "—"],
-      ["LR shift / UV shift", summary.lrUnitShift === undefined ? "not parsed" : `${summary.lrUnitShift} / ${summary.lrUvShift}`],
-      ["Transform mode", summary.txMode ?? "not parsed", summary.txMode === "TX_MODE_SELECT"],
-      ["Reduced transform set", String(Boolean(summary.reducedTxSet))],
-    ])}</section><section class="property-group"><h4>Prediction & Global Motion</h4>${propertyRows([
-      ["Reference selection", summary.referenceSelect ? "single or compound" : "single only"],
-      ["Skip mode allowed", String(Boolean(summary.skipModeAllowed))],
-      ["Skip mode present", String(Boolean(summary.skipModePresent)), Boolean(summary.skipModePresent)],
-      ["Skip reference slots", summary.skipModeSlotIndices?.join(" / ") || "—"],
-      ["Warped motion", String(Boolean(summary.allowWarpedMotion))],
-      ["Global motion", summarizeGlobalMotion(summary), (summary.globalMotionTypes ?? []).some((type) => type !== "IDENTITY")],
-    ])}</section><section class="property-group"><h4>Film Grain & Timing</h4>${propertyRows([
-      ["Film grain", summarizeFilmGrain(summary), Boolean(summary.filmGrain?.applyGrain)],
-      ["AR lag / overlap", summary.filmGrain?.applyGrain ? `${summary.filmGrain.arCoeffLag ?? "ref"} / ${summary.filmGrain.overlapFlag ?? "ref"}` : "—"],
-      ["Order hint", summary.orderHint ?? "not present"],
-      ["Presentation time", summary.framePresentationTime ?? "not present", summary.framePresentationTime !== null],
-      ["Buffer removal", formatBufferRemovalTimes(summary), Boolean(summary.bufferRemovalTimePresent)],
-    ])}</section>`;
+
+  // 1. Sequence Header (AV1 equivalent of VPS + SPS)
+  if (sequenceObu) {
+    const seqNodes = allNodes.filter((item) => item.obuId === sequenceObu.obuId);
+    const seqMeta = summarizeSequenceMeta(seqNodes);
+    const seqTree = renderSyntaxSubgroups(
+      seqNodes,
+      SEQUENCE_GROUP_ORDER,
+      classifySequenceSyntaxGroup,
+      selectedNodeId,
+      query,
+      "seq",
+      new Set(["Profile & Operating Points", "Frame Size & Superblock", "Color Config"]),
+    );
+    if (!hasQuery || seqTree.matchCount > 0) {
+      const seqOpen = hasQuery
+        ? seqTree.matchCount > 0
+        : obu.obuId === sequenceObu.obuId || node?.obuId === sequenceObu.obuId;
+      sections.push({
+        title: "Sequence Header",
+        meta: seqMeta || `OBU ${sequenceObu.obuId}`,
+        defaultOpen: seqOpen,
+        forceOpen: hasQuery && seqTree.matchCount > 0,
+        content: seqTree.html || propertyRows([["OBU", `OBU ${sequenceObu.obuId} · ${sequenceObu.syntaxStatus}`]]),
+      });
+    }
   }
-  if (obu.tileGroupSummary) {
-    const summary = obu.tileGroupSummary;
-    const shownTiles = summary.tiles?.slice(0, 32) ?? [];
-    const tileSizes = shownTiles.map(({ tileNum, tileSize }) => `#${tileNum}: ${tileSize} B`).join(" / ");
-    const remaining = (summary.tiles?.length ?? 0) - shownTiles.length;
-    html += `<section class="property-group"><h4>Tile Group summary</h4>${propertyRows([
-      ["Tile range", `${summary.tgStart} … ${summary.tgEnd}`, true],
-      ["Frame layout", `${summary.tileCols} × ${summary.tileRows} · ${summary.numTiles} tiles`],
-      ["Tiles in group", String(summary.tiles?.length ?? 0)],
-      ["Header bytes", String(summary.headerByteLength)],
-      ["Size-field bytes", String(summary.tileSizeBytes)],
-      ["Embedded OBU_FRAME", String(Boolean(summary.embeddedFrame))],
-      ["Completes frame", String(Boolean(summary.completeFrame)), Boolean(summary.completeFrame)],
-      ["Frame Header OBU", summary.contextFrameHeaderObuId === null ? "—" : `OBU ${summary.contextFrameHeaderObuId}`],
-      ["Tile sizes", `${tileSizes}${remaining > 0 ? ` / … +${remaining}` : ""}` || "—"],
-    ])}</section>`;
+
+  // 2. Metadata OBUs (AV1 equivalent of SEI)
+  if (metadataObus.length) {
+    const metaIds = new Set(metadataObus.map((item) => item.obuId));
+    const metaNodes = allNodes.filter((item) => metaIds.has(item.obuId));
+    const metaNames = [...new Set(metadataObus.map((item) => item.metadataSummary?.metadataTypeName ?? "METADATA"))].join(", ");
+    const metaTree = renderSyntaxSubgroups(
+      metaNodes,
+      ["Metadata"],
+      () => "Metadata",
+      selectedNodeId,
+      query,
+      "meta",
+      new Set(["Metadata"]),
+    );
+    const summaryBlocks = metadataObus.map((item) => {
+      const metadata = item.metadataSummary;
+      if (!metadata) return "";
+      const metadataDetails = metadata.metadataType === 3 ? [
+        ["Scalability mode", metadata.scalabilityModeIdc],
+        ["Spatial layers", metadata.spatialLayerCount],
+        ["Temporal group", metadata.temporalGroupSize ?? "predefined / absent"],
+      ] : metadata.metadataType === 5 ? [
+        ["Counting type", metadata.timecode?.countingType],
+        ["Frame count", metadata.timecode?.nFrames],
+        ["Timestamp", metadata.timecode?.seconds === null ? "partial timestamp" : `${String(metadata.timecode?.hours ?? 0).padStart(2, "0")}:${String(metadata.timecode?.minutes ?? 0).padStart(2, "0")}:${String(metadata.timecode?.seconds ?? 0).padStart(2, "0")}`],
+        ["Time offset", `${metadata.timecode?.timeOffsetValue ?? 0} (${metadata.timecode?.timeOffsetLength ?? 0} bits)`],
+      ] : [];
+      return propertyRows([
+        ["Metadata type", `${metadata.metadataTypeName} (${metadata.metadataType})`, true],
+        ...metadataDetails,
+      ]);
+    }).join("");
+    if (!hasQuery || metaTree.matchCount > 0) {
+      sections.push({
+        title: "Metadata",
+        meta: metaNames,
+        defaultOpen: obu.type.code === 5 || (node && metaIds.has(node.obuId)),
+        forceOpen: hasQuery && metaTree.matchCount > 0,
+        content: `${hasQuery ? "" : summaryBlocks}${metaTree.html}`,
+      });
+    }
   }
-  if (obu.metadataSummary) {
-    const metadata = obu.metadataSummary;
-    const metadataDetails = metadata.metadataType === 3 ? [
-      ["Scalability mode", metadata.scalabilityModeIdc],
-      ["Spatial layers", metadata.spatialLayerCount],
-      ["Temporal group", metadata.temporalGroupSize ?? "predefined / absent"],
-    ] : metadata.metadataType === 5 ? [
-      ["Counting type", metadata.timecode?.countingType],
-      ["Frame count", metadata.timecode?.nFrames],
-      ["Timestamp", metadata.timecode?.seconds === null ? "partial timestamp" : `${String(metadata.timecode?.hours ?? 0).padStart(2, "0")}:${String(metadata.timecode?.minutes ?? 0).padStart(2, "0")}:${String(metadata.timecode?.seconds ?? 0).padStart(2, "0")}`],
-      ["Time offset", `${metadata.timecode?.timeOffsetValue ?? 0} (${metadata.timecode?.timeOffsetLength ?? 0} bits)`],
-    ] : [];
-    html += `<section class="property-group"><h4>Metadata summary</h4>${propertyRows([
-      ["Metadata type", obu.metadataSummary.metadataTypeName, true],
-      ["Type code", String(obu.metadataSummary.metadataType)],
-      ["Coverage", obu.syntaxStatus],
-      ...metadataDetails,
-    ])}</section>`;
+
+  // 3. Frame Header (AV1 equivalent of PPS + Picture/Slice Header)
+  if (frameHeaderObu) {
+    const fhNodes = allNodes.filter((item) => item.obuId === frameHeaderObu.obuId && !item.path.startsWith("tile_group."));
+    const fhMeta = summarizeFrameMeta(frameHeaderObu.frameHeaderSummary);
+    const fhTree = renderSyntaxSubgroups(
+      fhNodes,
+      FRAME_GROUP_ORDER,
+      classifyFrameSyntaxGroup,
+      selectedNodeId,
+      query,
+      "fh",
+      new Set(["Basic & Display", "Quantization & QM"]),
+    );
+    if (!hasQuery || fhTree.matchCount > 0) {
+      sections.push({
+        title: "Frame Header",
+        meta: fhMeta || `OBU ${frameHeaderObu.obuId}`,
+        defaultOpen: !node || node.obuId === frameHeaderObu.obuId,
+        forceOpen: hasQuery && fhTree.matchCount > 0,
+        content: fhTree.html || propertyRows([["Frame type", frameHeaderObu.frameHeaderSummary?.frameTypeName ?? "not parsed", true]]),
+      });
+    }
   }
-  // Block selection has its own detail panel; unrelated OBU fields are kept
-  // out of that selection context. Other sections remain available on demand.
-  if (block) html = blockHtml;
-  elements.inspector.innerHTML = html.replace(
-    /<section class="property-group"><h4>(.*?)<\/h4>([\s\S]*?)<\/section>/g,
-    (_match, title, content) => {
-      const key = `${block ? "block" : node ? "syntax" : "obu"}:${title}`;
-      const defaultOpen = title === "Field value" || title === "Geometry &amp; coding" || title === "Geometry & coding"
-        || (!node && title === "Source range");
-      const open = state.inspectorSections.get(key) ?? defaultOpen;
-      return `<details class="property-group" data-inspector-section="${escapeHtml(key)}"${open ? " open" : ""}><summary>${title}</summary><div class="property-content">${content}</div></details>`;
-    },
-  );
+
+  // 4. Tile Group (AV1 equivalent of Slice Data)
+  if (tileGroupObu) {
+    const tgSummary = tileGroupObu.tileGroupSummary;
+    const tgNodes = allNodes.filter((item) => item.obuId === tileGroupObu.obuId && item.path.startsWith("tile_group."));
+    const tgMeta = tgSummary
+      ? `${tgSummary.tileCols}×${tgSummary.tileRows} · ${tgSummary.numTiles} tile${tgSummary.numTiles === 1 ? "" : "s"}`
+      : `OBU ${tileGroupObu.obuId}`;
+    const tgTree = renderSyntaxSubgroups(
+      tgNodes,
+      ["Tiles"],
+      () => "Tiles",
+      selectedNodeId,
+      query,
+      "tg",
+      new Set(["Tiles"]),
+    );
+    const tgRows = tgSummary ? propertyRows([
+      ["Tile range", `${tgSummary.tgStart} … ${tgSummary.tgEnd}`, true],
+      ["Frame layout", `${tgSummary.tileCols} × ${tgSummary.tileRows} · ${tgSummary.numTiles} tiles`],
+      ["Header bytes", String(tgSummary.headerByteLength)],
+      ["Size-field bytes", String(tgSummary.tileSizeBytes)],
+      ["Embedded OBU_FRAME", String(Boolean(tgSummary.embeddedFrame))],
+    ]) : "";
+    if (!hasQuery || tgTree.matchCount > 0) {
+      sections.push({
+        title: "Tile Group",
+        meta: tgMeta,
+        defaultOpen: obu.type.code === 4 || (node && node.path.startsWith("tile_group.")),
+        forceOpen: hasQuery && tgTree.matchCount > 0,
+        content: `${hasQuery ? "" : tgRows}${tgTree.html}`,
+      });
+    }
+  }
+
+  // 5. Low-level container / framing details (collapsed by default)
+  if (!hasQuery) {
+    sections.push({
+      title: "OBU Header",
+      meta: `type ${obu.type.code}${obu.header.extensionFlag ? ` · T${obu.header.temporalId ?? 0}/S${obu.header.spatialId ?? 0}` : ""}`,
+      defaultOpen: false,
+      content: propertyRows([
+        ["forbidden_bit", String(obu.header.forbiddenBit)],
+        ["extension_flag", String(obu.header.extensionFlag)],
+        ["has_size_field", String(obu.header.hasSizeField)],
+        ["temporal_id", String(obu.header.temporalId ?? "—")],
+        ["spatial_id", String(obu.header.spatialId ?? "—")],
+      ]),
+    });
+
+    if (frame) {
+      sections.push({
+        title: "Frame timing & rate",
+        meta: statisticPoint ? formatBitrate(statisticPoint.bitrateBitsPerSecond) : `PTS ${frame.timestamp}`,
+        defaultOpen: false,
+        content: propertyRows([
+          ["PTS / DTS", `${frame.pts ?? frame.timestamp} / ${frame.dts ?? "—"}`, true],
+          ["Duration", statisticPoint ? `${formatDuration(statisticPoint.durationSeconds)} · ${statisticPoint.durationTicks} ticks (${statisticPoint.durationSource})` : "—"],
+          ["Frame bitrate", formatBitrate(statisticPoint?.bitrateBitsPerSecond)],
+          ["GOP position", statisticPoint ? `GOP ${statisticPoint.gopIndex} · ${statisticPoint.gopFrameIndex + 1}` : "—"],
+          ["Random access", statisticPoint?.keyframe ? `yes · ${statisticPoint.keyframeSource}` : "no"],
+        ]),
+      });
+    }
+
+    sections.push({
+      title: "Source range",
+      meta: formatRange(obu.byteRange),
+      defaultOpen: false,
+      content: propertyRows([
+        ["OBU type", `${obu.type.code} / ${obu.type.name}`, true],
+        ["OBU range", formatRange(obu.byteRange)],
+        ["Header", formatRange(obu.headerRange)],
+        ["Size field", formatRange(obu.sizeFieldRange)],
+        ["Payload", formatRange(obu.payloadRange)],
+        ["Syntax status", obu.syntaxStatus],
+        ["Frame", frame ? `#${frame.decodeIndex} · PTS ${frame.timestamp}` : "raw stream"],
+      ]),
+    });
+  }
+
+  const titleLabel = node
+    ? `Syntax field · OBU ${obu.obuId}`
+    : frame ? `Frame ${frame.decodeIndex} · OBU ${obu.obuId}` : `OBU ${obu.obuId}`;
+  const sectionsHtml = sections.length
+    ? sections.map((sec) => {
+      const key = `${modePrefix}:${sec.title}`;
+      const open = sec.forceOpen || (state.inspectorSections.get(key) ?? sec.defaultOpen);
+      const metaSpan = sec.meta ? `<span class="inspector-summary-meta">${escapeHtml(sec.meta)}</span>` : "";
+      return `<details class="property-group" data-inspector-section="${escapeHtml(key)}"${open ? " open" : ""}><summary>${escapeHtml(sec.title)}${metaSpan}</summary><div class="property-content">${sec.content}</div></details>`;
+    }).join("")
+    : `<p class="syntax-empty-filter">No syntax fields match "${escapeHtml(query.trim())}".</p>`;
+
+  const prevFilter = elements.inspector.querySelector?.("#inspector-filter");
+  const keepFocus = typeof document !== "undefined" && document.activeElement === prevFilter;
+  const selStart = prevFilter?.selectionStart ?? null;
+  const selEnd = prevFilter?.selectionEnd ?? null;
+
+  elements.inspector.innerHTML = `<div class="inspector-title"><span>${escapeHtml(titleLabel)}</span><h3>${escapeHtml(node?.path ?? humanType(obu.type))}</h3><input id="inspector-filter" class="inspector-filter" type="search" value="${escapeHtml(query)}" placeholder="Filter syntax (q_idx, qm, tile, color, ref)..." aria-label="Filter syntax fields"></div>${sectionsHtml}`;
+
+  const filterInput = elements.inspector.querySelector?.("#inspector-filter");
+  if (filterInput) {
+    filterInput.addEventListener("input", (event) => {
+      state.inspectorFilter = event.target.value;
+      renderInspector(obu, node, null);
+    });
+    if (keepFocus) {
+      filterInput.focus?.();
+      if (selStart !== null && selEnd !== null) filterInput.setSelectionRange?.(selStart, selEnd);
+    }
+  }
   elements.inspector.querySelectorAll("[data-inspector-section]").forEach((section) => {
     section.addEventListener("toggle", () => state.inspectorSections.set(section.dataset.inspectorSection, section.open));
   });
