@@ -43,7 +43,14 @@ diff --git a/av1/decoder/inspection.c b/av1/decoder/inspection.c
 index f84ed17d20..02406220b9 100644
 --- a/av1/decoder/inspection.c
 +++ b/av1/decoder/inspection.c
-@@ -56,6 +56,8 @@ int ifd_inspect(insp_frame_data *fd, void *decoder, int skip_not_transform) {
+@@ -50,12 +50,14 @@ int ifd_inspect(insp_frame_data *fd, void *decoder, int skip_not_transform) {
+   if (fd->mi_rows != mi_params->mi_rows || fd->mi_cols != mi_params->mi_cols) {
+     ifd_clear(fd);
+-    ifd_init_mi_rc(fd, mi_params->mi_rows, mi_params->mi_cols);
++    ifd_init_mi_rc(fd, mi_params->mi_cols, mi_params->mi_rows);
+   }
+   fd->show_existing_frame = cm->show_existing_frame;
+   fd->frame_number = cm->current_frame.frame_number;
    fd->show_frame = cm->show_frame;
    fd->frame_type = cm->current_frame.frame_type;
    fd->base_qindex = quant_params->base_qindex;

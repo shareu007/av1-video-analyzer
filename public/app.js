@@ -1874,6 +1874,156 @@ function renderFrameStatisticsSummary(statistics) {
   return `${metrics}${anomaly}${gopTable}`;
 }
 
+function computeCoefficientOfVariation(values) {
+  if (!Array.isArray(values) || values.length < 2) return null;
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  if (!(mean > 0)) return null;
+  const variance = values.reduce((sum, value) => sum + ((value - mean) ** 2), 0) / values.length;
+  return Math.sqrt(variance) / mean;
+}
+
+function analyzeRateControlProfile(report, statistics) {
+  const nodes = Array.isArray(report?.syntaxNodes) ? report.syntaxNodes : [];
+  const frames = Array.isArray(report?.frames) ? report.frames : [];
+  const findNodeValue = (path) => nodes.find((node) => node.path === path)?.value;
+  const timingPresent = findNodeValue("sequence_header.timing_info_present_flag") === 1;
+  const equalPictureInterval = findNodeValue("sequence_header.timing_info.equal_picture_interval") === 1;
+  const decoderModelPresent = findNodeValue("sequence_header.decoder_model_info_present_flag") === 1;
+  const lowDelayMode = findNodeValue("sequence_header.operating_points[0].low_delay_mode_flag") === 1;
+  const initialDisplayDelay = findNodeValue("sequence_header.initial_display_delay_present_flag") === 1;
+
+  const metadataNodes = nodes.filter((node) => typeof node.path === "string" && node.path.startsWith("metadata."));
+  const rcTextMatch = metadataNodes
+    .map((node) => String(node.value ?? ""))
+    .find((text) => /\b(cbr|vbr|crf|cqp|cq|abr|rc_end_usage)\b/i.test(text));
+  const bitstreamRcFlag = rcTextMatch
+    ? `Metadata: ${rcTextMatch.slice(0, 48)}`
+    : "Not signaled (AV1 has no RC flag)";
+
+  const timingTags = [];
+  if (timingPresent) {
+    timingTags.push(equalPictureInterval ? "CFR timing" : "VFR timing");
+    if (decoderModelPresent) timingTags.push(lowDelayMode ? "HRD + low-delay" : "HRD model");
+  } else {
+    timingTags.push("No timing_info / HRD");
+  }
+  if (initialDisplayDelay) timingTags.push("initial_display_delay");
+  const timingHrdSummary = timingTags.join(" · ");
+
+  const frameSizes = (statistics?.points?.length
+    ? statistics.points.map((point) => point.sizeBytes)
+    : frames.map((frame) => frame.declaredSize)
+  ).filter((value) => Number.isFinite(value) && value >= 0);
+  const frameCount = statistics?.frameCount ?? frames.length;
+  const avgSize = frameSizes.length
+    ? frameSizes.reduce((sum, value) => sum + value, 0) / frameSizes.length
+    : null;
+  const maxSize = frameSizes.length ? Math.max(...frameSizes) : null;
+  const sizeCv = computeCoefficientOfVariation(frameSizes);
+  const maxToAvgSize = avgSize && avgSize > 0 && maxSize !== null ? maxSize / avgSize : null;
+
+  const avgBitrate = statistics?.averageBitrateBitsPerSecond ?? null;
+  const peakRolling = statistics?.peakRollingBitrateBitsPerSecond ?? null;
+  const peakToAvgBitrate = avgBitrate > 0 && peakRolling > 0 ? peakRolling / avgBitrate : null;
+
+  const gopRecords = statistics?.gop?.records ?? [];
+  const gopBitrates = gopRecords
+    .map((record) => record.averageBitrateBitsPerSecond)
+    .filter((value) => Number.isFinite(value) && value > 0);
+  const gopCv = computeCoefficientOfVariation(gopBitrates);
+
+  const frameBaseQs = frames
+    .map((frame) => frame.headerSummary?.baseQIdx)
+    .filter((value) => Number.isFinite(value));
+  const baseQValues = frameBaseQs.length
+    ? frameBaseQs
+    : nodes
+      .filter((node) => node.path === "frame_header.quantization.base_q_idx" && Number.isFinite(Number(node.value)))
+      .map((node) => Number(node.value));
+  const qMin = baseQValues.length ? Math.min(...baseQValues) : null;
+  const qMax = baseQValues.length ? Math.max(...baseQValues) : null;
+  const qSpread = qMin !== null && qMax !== null ? qMax - qMin : null;
+
+  const durationSeconds = statistics?.durationSeconds ?? null;
+  const gopCount = statistics?.gop?.count ?? 0;
+
+  let estimatedMode = "Insufficient frames";
+  let note = "AV1 sequence headers do not declare CBR/VBR/CRF explicitly; at least 3 frames are needed for statistical estimation.";
+  let confidence = "Low";
+
+  if (frameCount >= 3) {
+    if (baseQValues.length >= 3 && qMax === 0) {
+      estimatedMode = "Lossless (Q = 0)";
+      confidence = "High";
+      note = "All parsed frames report base_q_idx = 0 (coded lossless).";
+    } else if (baseQValues.length >= 3 && qSpread === 0) {
+      estimatedMode = "Constant QP (CQP-like)";
+      confidence = baseQValues.length >= 10 ? "High" : "Medium";
+      note = `Every parsed frame uses the same base_q_idx (${qMin}); AV1 does not signal an explicit CQP flag, so this is inferred from constant quantization.`;
+    } else if (peakToAvgBitrate !== null) {
+      if (peakToAvgBitrate <= 1.15 && (gopCv === null ? (sizeCv !== null && sizeCv <= 0.35) : gopCv <= 0.12)) {
+        estimatedMode = decoderModelPresent && lowDelayMode ? "CBR-like (HRD low-delay)" : "CBR-like";
+        note = "Rolling peak/average bitrate stays within a tight envelope (<= 1.15x) with adaptive base_q_idx, consistent with CBR or tight-buffer rate control.";
+      } else if (peakToAvgBitrate <= 1.5 && (gopCv === null || gopCv <= 0.25)) {
+        estimatedMode = "Constrained VBR / ABR-like";
+        note = "Rolling peak/average bitrate is moderately bounded (<= 1.50x) while frame sizes and base_q_idx vary across frames.";
+      } else {
+        estimatedMode = "VBR / CRF-like";
+        note = "Bitrate and frame size fluctuate freely with scene/frame-type complexity, typical of VBR, CRF, or CQ encoding.";
+      }
+      if (durationSeconds >= 3 && gopCount >= 2) confidence = "High";
+      else if (frameCount >= 10 && (durationSeconds >= 1 || baseQValues.length >= 10)) confidence = "Medium";
+      else confidence = `Low (${frameCount} frames · ${gopCount || 1} GOP)`;
+    } else {
+      if (sizeCv !== null && sizeCv <= 0.25) {
+        estimatedMode = "CBR-like (flat frame sizes)";
+      } else if (sizeCv !== null && sizeCv <= 0.65) {
+        estimatedMode = "Constrained VBR-like";
+      } else {
+        estimatedMode = "VBR / CRF-like";
+      }
+      confidence = frameCount >= 12 ? "Medium (no timestamps)" : `Low (${frameCount} frames · no timestamps)`;
+      note = "Container timestamps are unavailable; classification relies on coded frame size variance and base_q_idx spread.";
+    }
+  }
+
+  return {
+    bitstreamRcFlag,
+    timingHrdSummary,
+    estimatedMode,
+    confidence,
+    peakToAvgBitrate,
+    sizeCv,
+    maxToAvgSize,
+    gopCv,
+    qMin,
+    qMax,
+    qSpread,
+    note,
+  };
+}
+
+function renderRateControlProfile(report, statistics) {
+  const profile = analyzeRateControlProfile(report, statistics);
+  const peakRatioText = profile.peakToAvgBitrate === null ? "—" : `${profile.peakToAvgBitrate.toFixed(2)}x`;
+  const sizeSpreadText = profile.sizeCv === null
+    ? "—"
+    : `${profile.sizeCv.toFixed(2)} CV${profile.maxToAvgSize === null ? "" : ` · ${profile.maxToAvgSize.toFixed(1)}x max/avg`}`;
+  const qRangeText = profile.qMin === null
+    ? "not parsed"
+    : profile.qSpread === 0
+      ? `${profile.qMin} (constant)`
+      : `${profile.qMin}–${profile.qMax} (span ${profile.qSpread})`;
+  return `<section class="analysis-card rate-control-card"><header><h3>Rate control &amp; bitrate profile</h3><span class="rc-badge">${escapeHtml(profile.estimatedMode)} · ${escapeHtml(profile.confidence)}</span></header><div class="rc-grid">
+    <div class="metric"><span>Bitstream RC flag</span><b>${escapeHtml(profile.bitstreamRcFlag)}</b></div>
+    <div class="metric"><span>Timing / HRD signaling</span><b>${escapeHtml(profile.timingHrdSummary)}</b></div>
+    <div class="metric"><span>Estimated mode</span><b>${escapeHtml(profile.estimatedMode)}</b></div>
+    <div class="metric"><span>Peak / avg bitrate</span><b>${escapeHtml(peakRatioText)}</b></div>
+    <div class="metric"><span>Frame size variation</span><b>${escapeHtml(sizeSpreadText)}</b></div>
+    <div class="metric"><span>Base Q index (min–max)</span><b>${escapeHtml(qRangeText)}</b></div>
+  </div><p class="metric-note">${escapeHtml(profile.note)}</p></section>`;
+}
+
 function renderOverview(obu) {
   const total = Math.max(state.report.source.size, 1);
   const frames = state.report.frames;
@@ -1911,14 +2061,16 @@ function renderOverview(obu) {
     return formatBytes(Math.round(value));
   };
   const frameChart = chartPoints.length ? `<section class="analysis-card frame-chart"><header><h3>${chartLabel}</h3><div class="chart-controls"><span>${chartSummary}${statistics?.pointsDownsampled ? " · sampled" : ""}</span><label>Metric <select data-frame-chart-metric><option value="size" ${state.frameChartMetric === "size" ? "selected" : ""}>Size</option><option value="bitrate" ${state.frameChartMetric === "bitrate" ? "selected" : ""}>Bitrate</option><option value="duration" ${state.frameChartMetric === "duration" ? "selected" : ""}>Duration</option></select></label></div></header><div class="chart-plot"><div class="chart-y-axis" aria-hidden="true"><span>${escapeHtml(formatChartAxis(chartMaximum))}</span><span>${escapeHtml(formatChartAxis(chartMaximum / 2))}</span><span>0</span></div><div class="chart-bars">${chartPoints.map((point) => {
-    const rawHeight = (chartValue(point) / chartMaximum) * 100;
-    const height = Number.isFinite(rawHeight) ? Math.max(2, Math.min(100, rawHeight)) : 2;
+    const ratio = chartValue(point) / chartMaximum;
+    const clampedRatio = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
+    const height = Math.max(2, clampedRatio * 100);
+    const barPx = Math.max(2, Math.round(clampedRatio * 120));
     const valueLabel = state.frameChartMetric === "bitrate"
       ? formatBitrate(point.bitrateBitsPerSecond)
       : state.frameChartMetric === "duration"
         ? formatDuration(point.durationSeconds)
         : formatBytes(point.sizeBytes);
-    return `<button type="button" data-overview-frame="${point.frameId}" class="chart-bar ${point.keyframe ? "keyframe" : ""} ${point.frameId === state.selectedFrameId ? "active" : ""}" style="--height:${height.toFixed(1)}%" title="Packet F${point.frameId} · ${point.frameType ?? "UNKNOWN"} · ${valueLabel} · GOP ${point.gopIndex ?? "—"}"><span class="chart-bar-track"><i></i></span><span>${point.frameId}</span></button>`;
+    return `<button type="button" data-overview-frame="${point.frameId}" class="chart-bar ${point.keyframe ? "keyframe" : ""} ${point.frameId === state.selectedFrameId ? "active" : ""}" style="--bar-px:${barPx}px;--height:${height.toFixed(1)}%" title="Packet F${point.frameId} · ${point.frameType ?? "UNKNOWN"} · ${valueLabel} · GOP ${point.gopIndex ?? "—"}"><span class="chart-bar-track"><i></i></span><span>${point.frameId}</span></button>`;
   }).join("")}</div></div></section>` : "";
   const demux = state.report.provenance?.demux;
   const demuxImplementation = typeof demux === "string"
@@ -1937,7 +2089,8 @@ function renderOverview(obu) {
     ["Worker binary bytes", demux?.workerExecutable?.size ?? "—"],
   ])}</section>`;
   const typeLegend = frameTypes.length ? `<section class="analysis-card type-summary"><header><h3>Frame types</h3></header><div>${frameTypes.map(([name, count]) => `<span><i></i>${escapeHtml(name)} <b>${count}</b></span>`).join("")}</div></section>` : "";
-  return `<div class="overview">${frameChart}${typeLegend}${renderFrameStatisticsSummary(statistics)}<details class="analysis-disclosure"><summary>Engine and provenance</summary>${provenance}</details>${state.snapshotId ? `<details class="analysis-disclosure"><summary>Snapshots and advanced queries</summary>${renderSnapshotStore()}</details>` : ""}<details class="analysis-disclosure"><summary>OBU byte distribution</summary><section class="analysis-card"><header><h3>OBU byte map</h3><span>${formatBytes(total)}</span></header>${state.report.obus.map((record) => {
+  const rateControlCard = renderRateControlProfile(state.report, statistics);
+  return `<div class="overview">${frameChart}${rateControlCard}${typeLegend}${renderFrameStatisticsSummary(statistics)}<details class="analysis-disclosure"><summary>Engine and provenance</summary>${provenance}</details>${state.snapshotId ? `<details class="analysis-disclosure"><summary>Snapshots and advanced queries</summary>${renderSnapshotStore()}</details>` : ""}<details class="analysis-disclosure"><summary>OBU byte distribution</summary><section class="analysis-card"><header><h3>OBU byte map</h3><span>${formatBytes(total)}</span></header>${state.report.obus.map((record) => {
     const width = Math.max(.3, (record.byteRange.length / total) * 100);
     const active = record.obuId === obu?.obuId;
     return `<div class="range-bar ${active ? "active" : ""}"><label>OBU ${record.obuId} · ${escapeHtml(record.type.name)}</label><div class="range-track"><div class="range-fill" style="width:${width}%;margin-left:${(record.byteRange.start / total) * 100}%"></div></div><output>${record.byteRange.length} B</output></div>`;

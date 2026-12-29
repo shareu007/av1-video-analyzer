@@ -130,7 +130,7 @@ async function main() {
     }
   }
 
-  // 4. End-to-end smoke test on the built-in AV1 sample
+  // 4. End-to-end smoke test on the built-in AV1 sample + a non-square 384x128 wide frame
   const sample = Buffer.from(demoSampleBytes());
   const report = analyzeBuffer(sample, { sourceName: "demo-sample.ivf" });
   const inspection = await inspectReportFramesInNativeWorker(sample, report, {
@@ -144,8 +144,25 @@ async function main() {
       `missing expected feature ${requiredFeature} in ${inspection.provenance.features.join(",")}`,
     );
   }
+
+  // Non-square 384x128 1-frame AV1 IVF regression check (guards against upstream
+  // libaom ifd_init_mi_rc(mi_rows, mi_cols) argument swap).
+  const wideSample = Buffer.from(
+    "REtJRgAAIABBVjAxgAGAAAoAAAABAAAA/////wAAAACEAgAAAAAAAAAAAAASAAoNIAAABDX/+bXyQENACDLwBBQAJaAEEBDii66AtIDxRIWt1EnRLth2iyLutVlVyJVwBp0s/6fS4G84br5NXeCzfQwDqMAIiXoYlRsP75m6c7Xm91LUFYK/UqaEq955OvTwakBhg+mMMt++N5ZYWKRkppfm0OddVliuYhzJSXh0dbAhAO4MHGLNolQn74YF+pLZfwyioXkuJ1kfqO7rzFJo2YPkkJQUropGv21rDOKA7jL46ubVpledgJxqZLgEvxSZ3s4Hq0DzNmVnvpF7eSOoFdA1S6ZYfD3qlVDNnicQIv+5PpXsVjMcb8mhqQYzZxeIheNX8ny4Xb31aTsJnCeeSdeUUBv/tyVeVczgBCEg3HcHEA1LmxObW1KACDDAg2CCwutt9Ul+iZfi/s6+NO0T5nSaRoeLvZhbmlWQbS+7N4J1PXzFJFpW3CI9nGICxbyw6eKalvO5CTtvcXtAB/hXTVZHnvncY8sPmb6jbg5UmwOW4TkdrEN4jerZiR/pRGGHL3Qtim3MvbCRl/8lZ6uKEAJcpeZOygXWKeNs7PnQJWT56Rx87SsOLGayKXz7cORLbgI61ieaDpb6pHjG73+O5PgejCmXHSQ9QKwsl1mRijf5RNdzIZW3R53xPyutuywtvET3apFf5ZdJWO0juiIRZ31ZAmkOuieF/Jm4xdSTjE4D9CGkWJUsGx7GWqhQKXKcTZsyQ3pTcPq3m/mHdfUsM0sd1VBZh46k7hPENhelkbRyIb3ngrBcOVtymaJjqtCWX3fayDcpTXsDmPUNWW1L2/kfJ3qwQfci7wYQvCVxS75Rel1tyFhpxYvr7rdTIt0al1a8s+mFIhdc0Ap2Ucx1UA==",
+    "base64",
+  );
+  const wideReport = analyzeBuffer(wideSample, { sourceName: "wide-384x128.ivf" });
+  const wideInspection = await inspectReportFramesInNativeWorker(wideSample, wideReport, {
+    executable: stagedWorker,
+  });
+  const wideBlocks = wideInspection.frames[0]?.blocks ?? [];
+  const maxX = wideBlocks.reduce((acc, b) => Math.max(acc, b.x + b.width), 0);
+  const maxY = wideBlocks.reduce((acc, b) => Math.max(acc, b.y + b.height), 0);
+  assert.equal(maxX, 384, `expected full-width block coverage to x=384, got ${maxX}`);
+  assert.equal(maxY, 128, `expected full-height block coverage to y=128, got ${maxY}`);
+
   process.stdout.write(
-    `Windows libaom inspection worker ready: ${stagedWorker} (${blockCount} blocks, features=${inspection.provenance.features.join(",")})\n`,
+    `Windows libaom inspection worker ready: ${stagedWorker} (${blockCount} demo blocks, wide 384x128=${wideBlocks.length} blocks covering ${maxX}x${maxY}, features=${inspection.provenance.features.join(",")})\n`,
   );
   if (await exists(BUILD_ROOT)) {
     await rm(BUILD_ROOT, { recursive: true, force: true }).catch(() => {});
