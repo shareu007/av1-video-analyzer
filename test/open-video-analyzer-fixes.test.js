@@ -6,6 +6,7 @@ import { readEnv } from "../src/env.js";
 import { analyzeFrameStatistics } from "../src/frame-statistics.js";
 import { createGuiServer } from "../src/gui-server.js";
 import { parseHeaderTrace } from "../src/header-trace.js";
+import { computeTileGridLayout, resolveTileSummary } from "../public/preview-model.js";
 
 test("readEnv prefers primary OVA_* variable and falls back to legacy AV1SCOPE_*", () => {
   assert.equal(readEnv("OVA_X", "AV1SCOPE_X", { OVA_X: "new", AV1SCOPE_X: "old" }), "new");
@@ -81,4 +82,64 @@ test("GUI server handles HEAD /favicon.svg and returns 400 on invalid overlay/co
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("computeTileGridLayout computes exact pixel boundaries for uniform and non-uniform AV1 tiles", () => {
+  const uniform = computeTileGridLayout(
+    { uniformTiles: true, tileWidthsSb: [3, 3], tileHeightsSb: [2, 2] },
+    384,
+    256,
+    64,
+    { tileByteSizes: new Map([[0, 120], [1, 140], [2, 95], [3, 110]]) },
+  );
+  assert.equal(uniform.tileCols, 2);
+  assert.equal(uniform.tileRows, 2);
+  assert.equal(uniform.tileCount, 4);
+  assert.deepEqual(uniform.verticalLines, [192]);
+  assert.deepEqual(uniform.horizontalLines, [128]);
+  assert.equal(uniform.tiles[0].x, 0);
+  assert.equal(uniform.tiles[0].byteSize, 120);
+  assert.equal(uniform.tiles[3].x, 192);
+  assert.equal(uniform.tiles[3].y, 128);
+  assert.equal(uniform.tiles[3].byteSize, 110);
+
+  const nonUniform = computeTileGridLayout(
+    { uniformTiles: false, tileWidthsSb: [2, 1, 3], tileHeightsSb: [1, 2] },
+    384,
+    192,
+    64,
+  );
+  assert.deepEqual(nonUniform.verticalLines, [128, 192]);
+  assert.deepEqual(nonUniform.horizontalLines, [64]);
+  assert.equal(nonUniform.tiles.length, 6);
+
+  const fallback = computeTileGridLayout({ tileCols: 2, tileRows: 2 }, 320, 240, 64);
+  assert.equal(fallback.tileCols, 2);
+  assert.equal(fallback.tileRows, 2);
+  assert.deepEqual(fallback.verticalLines, [192]);
+  assert.deepEqual(fallback.horizontalLines, [128]);
+});
+
+test("resolveTileSummary resolves tile layout and byte sizes across show_existing_frame references", () => {
+  const report = {
+    frames: [
+      { frameId: 0, obuIds: [1], headerSummary: { showFrame: false, tileCols: 2, tileRows: 1, tileWidthsSb: [2, 2], tileHeightsSb: [2] } },
+      { frameId: 1, obuIds: [2], headerSummary: { showExistingFrame: true, referenceFrameIds: [0] } },
+    ],
+    obus: [
+      {
+        obuId: 1,
+        frameHeaderSummary: { showFrame: false, tileCols: 2, tileRows: 1, tileWidthsSb: [2, 2], tileHeightsSb: [2] },
+        tileGroupSummary: { tiles: [{ tileNum: 0, codedDataRange: { length: 300 } }, { tileNum: 1, codedDataRange: { length: 420 } }] },
+      },
+      {
+        obuId: 2,
+        frameHeaderSummary: { showExistingFrame: true, referenceFrameIds: [0] },
+      },
+    ],
+  };
+  const resolved = resolveTileSummary(report, report.frames[1], report.frames[1].headerSummary);
+  assert.deepEqual(resolved.summary.tileWidthsSb, [2, 2]);
+  assert.equal(resolved.tileByteSizes.get(0), 300);
+  assert.equal(resolved.tileByteSizes.get(1), 420);
 });

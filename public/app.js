@@ -20,7 +20,7 @@ import {
   sortFrameTableRows,
 } from "./frame-table.js";
 import { DEMO_SAMPLE_NAME, demoSampleBytes } from "./demo-sample.js";
-import { displayedFrameSummary, sourcePointFromClient } from "./preview-model.js";
+import { computeTileGridLayout, displayedFrameSummary, resolveTileSummary, sourcePointFromClient } from "./preview-model.js";
 import { analysisModes } from "./analysis-modes.js";
 import { attachPreviewPan } from "./preview-pan.js";
 import { frameReferenceTargets } from "./frame-references.js";
@@ -113,6 +113,8 @@ const state = {
   inspectorSections: new Map(),
   inspectorFilter: "",
   showSuperblockGrid: false,
+  showTileGrid: true,
+  showTileGridInYuv: false,
   previews: new Map(),
   thumbnails: new Map(),
   frameStats: new Map(),
@@ -296,6 +298,12 @@ function applyDataStyles(root) {
   }
   for (const el of root.querySelectorAll("[data-css-margin-left]")) {
     if (el.style) el.style.marginLeft = el.dataset.cssMarginLeft;
+  }
+  for (const el of root.querySelectorAll("[data-css-left]")) {
+    if (el.style) el.style.left = el.dataset.cssLeft;
+  }
+  for (const el of root.querySelectorAll("[data-css-top]")) {
+    if (el.style) el.style.top = el.dataset.cssTop;
   }
 }
 
@@ -2960,6 +2968,8 @@ async function renderFramePreview() {
     for (let x = sbSize; x < width; x += sbSize) lines.push(`<line x1="${x}" y1="0" x2="${x}" y2="${height}"></line>`);
     for (let y = sbSize; y < height; y += sbSize) lines.push(`<line x1="0" y1="${y}" x2="${width}" y2="${y}"></line>`);
     const grid = `<svg class="superblock-grid ${state.showSuperblockGrid ? "" : "hidden"}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true"><rect x=".5" y=".5" width="${Math.max(0, width - 1)}" height="${Math.max(0, height - 1)}"></rect>${lines.join("")}</svg>`;
+    const tileInfo = resolveTileSummary(state.report, frame, displaySummary);
+    const tileLayout = computeTileGridLayout(tileInfo.summary, width, height, sbSize, { tileByteSizes: tileInfo.tileByteSizes });
     const frameOverlay = selectedPictureOverlay(frameId);
     const hasBlocks = (frameOverlay?.blocks.length ?? 0) > 0;
     const blocks = hasBlocks ? `<canvas class="block-overlay" width="${width}" height="${height}" aria-label="Coding blocks and motion vectors"></canvas>` : "";
@@ -2971,6 +2981,24 @@ async function renderFramePreview() {
     if (!(state.overlayLayer in layerFeatures) || (layerFeatures[state.overlayLayer] !== null && !overlaySupportsFeature(layerFeatures[state.overlayLayer]))) {
       state.overlayLayer = "partition";
     }
+    const isTileGridVisible = () => Boolean(tileLayout) && (state.overlayLayer === "none" ? state.showTileGridInYuv : state.showTileGrid);
+    const tileVisibleInitially = isTileGridVisible();
+    const tileGridLines = tileLayout ? [
+      ...tileLayout.verticalLines.map((x) => `<line x1="${x}" y1="0" x2="${x}" y2="${height}"></line>`),
+      ...tileLayout.horizontalLines.map((y) => `<line x1="0" y1="${y}" x2="${width}" y2="${y}"></line>`),
+    ] : [];
+    const tileGrid = tileLayout
+      ? `<svg class="tile-grid ${tileVisibleInitially ? "" : "hidden"}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true"><rect x="1" y="1" width="${Math.max(0, width - 2)}" height="${Math.max(0, height - 2)}"></rect>${tileGridLines.join("")}</svg>`
+      : "";
+    const tileBadges = tileLayout
+      ? `<div class="tile-badges ${tileVisibleInitially ? "" : "hidden"}" aria-hidden="true">${tileLayout.tiles.map((tile) => {
+        const sizeNote = tileLayout.tileCount <= 16 && tile.byteSize !== null ? ` · ${formatBytes(tile.byteSize)}` : "";
+        return `<span class="tile-badge" data-css-left="${(tile.x / width * 100).toFixed(4)}%" data-css-top="${(tile.y / height * 100).toFixed(4)}%">T${tile.tileIndex}${escapeHtml(sizeNote)}</span>`;
+      }).join("")}</div>`
+      : "";
+    const tileToggleMarkup = tileLayout
+      ? `<label class="overlay-toggle"><input id="tile-grid-toggle" type="checkbox" ${tileVisibleInitially ? "checked" : ""}> Tile grid (${tileLayout.tileCols}×${tileLayout.tileRows})</label>`
+      : "";
     const layerOption = (value, label) => {
       const available = (layerFeatures[value] === null || overlaySupportsFeature(layerFeatures[value]))
         && (value !== "quant-delta" || frameOverlay?.blocks.some((block) => Number.isFinite(block.quantDelta)));
@@ -3018,7 +3046,7 @@ async function renderFramePreview() {
           ? `This frame reuses reference slot ${displaySummary.frameToShowMapIdx}; block records for the reused picture are unavailable.`
           : "No new block records for this frame. Select another frame to inspect coding blocks."
         : "Block inspection is disabled. Configure libaom inspection and reopen the stream, or import block data from Tools.";
-    elements.viewportContent.innerHTML = `<div class="frame-preview">${pictureControls}<div class="preview-scroll"><div class="preview-stage"><img src="${cached.url}" alt="${escapeHtml(target.label)} decoded preview">${grid}${blocks}</div></div><div class="preview-caption"><span>${width}×${height}</span><label class="overlay-toggle"><input id="sb-grid-toggle" type="checkbox" ${state.showSuperblockGrid ? "checked" : ""}> ${sbSize}×${sbSize} SB grid</label></div>${layerControls}<div class="overlay-note">${hasBlocks ? `<span id="block-visible-count">${visibleBlockCount}</span> / ${frameOverlay.blocks.length} blocks visible` : escapeHtml(noBlocksMessage)}</div>${blockStatisticsPanel}</div>`;
+    elements.viewportContent.innerHTML = `<div class="frame-preview">${pictureControls}<div class="preview-scroll"><div class="preview-stage"><img src="${cached.url}" alt="${escapeHtml(target.label)} decoded preview">${grid}${blocks}${tileGrid}${tileBadges}</div></div><div class="preview-caption"><span>${width}×${height}</span><label class="overlay-toggle"><input id="sb-grid-toggle" type="checkbox" ${state.showSuperblockGrid ? "checked" : ""}> ${sbSize}×${sbSize} SB grid</label>${tileToggleMarkup}</div>${layerControls}<div class="overlay-note">${hasBlocks ? `<span id="block-visible-count">${visibleBlockCount}</span> / ${frameOverlay.blocks.length} blocks visible` : escapeHtml(noBlocksMessage)}</div>${blockStatisticsPanel}</div>`;
     applyDataStyles(elements.viewportContent);
     bindPictureControl();
     const stage = elements.viewportContent.querySelector(".preview-stage");
@@ -3064,7 +3092,19 @@ async function renderFramePreview() {
       state.showSuperblockGrid = event.target.checked;
       elements.viewportContent.querySelector(".superblock-grid").classList.toggle("hidden", !state.showSuperblockGrid);
     });
-    if (hasBlocks) setupBlockOverlay(frameOverlay.blocks, width, height, hasMotionVectors);
+    const syncTileOverlayVisibility = () => {
+      const visible = isTileGridVisible();
+      elements.viewportContent.querySelector(".tile-grid")?.classList.toggle("hidden", !visible);
+      elements.viewportContent.querySelector(".tile-badges")?.classList.toggle("hidden", !visible);
+      const toggle = elements.viewportContent.querySelector("#tile-grid-toggle");
+      if (toggle) toggle.checked = visible;
+    };
+    elements.viewportContent.querySelector("#tile-grid-toggle")?.addEventListener("change", (event) => {
+      if (state.overlayLayer === "none") state.showTileGridInYuv = event.target.checked;
+      else state.showTileGrid = event.target.checked;
+      syncTileOverlayVisibility();
+    });
+    if (hasBlocks) setupBlockOverlay(frameOverlay.blocks, width, height, hasMotionVectors, { tileLayout, sbSize, syncTileOverlayVisibility });
     const previewViewport = elements.viewportContent.querySelector(".preview-scroll");
     previewViewport.tabIndex = 0;
     previewViewport.setAttribute("aria-label", "Frame viewer. Wheel or +/- to zoom. Drag or arrow keys to pan. Home centers; 0 or double-click fits the picture.");
@@ -3121,7 +3161,13 @@ async function renderFramePreview() {
   if (state.view === "frame" && picturePreviewTarget().cacheKey === cacheKey) renderFramePreview();
 }
 
-function setupBlockOverlay(blocks, width, height, motionVectorsAvailable = false) {
+function setupBlockOverlay(
+  blocks,
+  width,
+  height,
+  motionVectorsAvailable = false,
+  { tileLayout = null, sbSize = 64, syncTileOverlayVisibility = null } = {},
+) {
   releaseBlockRenderer();
   const canvas = elements.viewportContent.querySelector(".block-overlay");
   if (!canvas) return;
@@ -3282,7 +3328,22 @@ function setupBlockOverlay(blocks, width, height, motionVectorsAvailable = false
     const paint = () => {
       if (state.blockRenderer !== renderer) return;
       legend.innerHTML = "";
-      for (const { label, color } of blockLayerLegend(state.overlayLayer)) {
+      const legendEntries = [...blockLayerLegend(state.overlayLayer)];
+      if (state.overlayLayer === "partition") {
+        if (tileLayout && state.showTileGrid) {
+          legendEntries.push({
+            label: `Tile boundaries (${tileLayout.tileCols}×${tileLayout.tileRows})`,
+            color: "#ffb703",
+          });
+        }
+        if (state.showSuperblockGrid) {
+          legendEntries.push({
+            label: `Superblock grid (${sbSize}×${sbSize})`,
+            color: "#35d4ba",
+          });
+        }
+      }
+      for (const { label, color } of legendEntries) {
         const item = document.createElement("span");
         item.textContent = label;
         if (color) { const swatch = document.createElement("i"); swatch.style.background = color; item.append(swatch); }
@@ -3296,6 +3357,7 @@ function setupBlockOverlay(blocks, width, height, motionVectorsAvailable = false
       gridToggle.disabled = state.overlayLayer === "none";
       gridToggle.checked = state.overlayLayer !== "none" && state.showSuperblockGrid;
       elements.viewportContent.querySelector(".superblock-grid").classList.toggle("hidden", state.overlayLayer === "none" || !state.showSuperblockGrid);
+      syncTileOverlayVisibility?.();
       renderer.render(visibleBlocks, {
       layer: state.overlayLayer,
       showBorders: state.overlayLayer === "motion" ? false : state.showBlockBorders,
@@ -3317,6 +3379,8 @@ function setupBlockOverlay(blocks, width, height, motionVectorsAvailable = false
       state.showBlockBorders = event.target.checked;
       paint();
     });
+    elements.viewportContent.querySelector("#sb-grid-toggle")?.addEventListener("change", () => paint());
+    elements.viewportContent.querySelector("#tile-grid-toggle")?.addEventListener("change", () => paint());
     elements.viewportContent.querySelector("#block-layer").addEventListener("change", (event) => {
       state.overlayLayer = event.target.value;
       if (state.overlayLayer === "none") {

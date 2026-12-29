@@ -867,3 +867,91 @@ test("public UI templates avoid inline style attributes blocked by CSP style-src
   }
 });
 
+test("Frame preview Partition mode renders AV1 tile boundaries, tile badges, and toggle", async () => {
+  const harness = await client(async () => health());
+  const { app, context } = harness;
+  const { viewport } = picturePreviewDom(harness);
+  app.state.report = {
+    source: { name: "tiles_2x2.ivf", format: "ivf", byteLength: 4096 },
+    container: { width: 384, height: 256 },
+    frames: [{
+      frameId: 0,
+      obuIds: [1],
+      headerSummary: {
+        frameWidth: 384,
+        frameHeight: 256,
+        frameTypeName: "KEY_FRAME",
+        showFrame: true,
+        uniformTiles: true,
+        tileCols: 2,
+        tileRows: 2,
+        tileWidthsSb: [3, 3],
+        tileHeightsSb: [2, 2],
+      },
+    }],
+    obus: [{
+      obuId: 1,
+      frameId: 0,
+      type: { code: 6, name: "OBU_FRAME" },
+      byteRange: { start: 0, length: 100 },
+      header: { size: 2 },
+      syntaxNodeIds: [],
+      frameHeaderSummary: {
+        frameWidth: 384,
+        frameHeight: 256,
+        frameTypeName: "KEY_FRAME",
+        showFrame: true,
+        uniformTiles: true,
+        tileCols: 2,
+        tileRows: 2,
+        tileWidthsSb: [3, 3],
+        tileHeightsSb: [2, 2],
+      },
+      tileGroupSummary: {
+        tileCols: 2,
+        tileRows: 2,
+        tiles: [
+          { tileNum: 0, tileRow: 0, tileCol: 0, tileSize: 1299 },
+          { tileNum: 1, tileRow: 0, tileCol: 1, tileSize: 840 },
+          { tileNum: 2, tileRow: 1, tileCol: 0, tileSize: 342 },
+          { tileNum: 3, tileRow: 1, tileCol: 1, tileSize: 1089 },
+        ],
+      },
+    }],
+    syntaxNodes: [{ nodeId: 0, path: "sequence_header.use_128x128_superblock", value: 0 }],
+    diagnostics: [],
+    summary: { frameCount: 1, obuCount: 1, errorCount: 0, warningCount: 0 },
+  };
+  app.state.selectedFrameId = 0;
+  app.state.view = "frame";
+  app.state.analysisMode = "coding-flow";
+  app.state.overlayLayer = "partition";
+  app.state.overlay = {
+    schemaVersion: 1,
+    producer: "test",
+    features: ["partition"],
+    frames: [{ frameId: 0, width: 384, height: 256, blocks: [{ blockId: 0, x: 0, y: 0, width: 64, height: 64, plane: 0, partition: "PARTITION_NONE" }] }],
+  };
+  app.state.previews.set("picture:1", { status: "ready", url: "blob:tiles-test" });
+  context.BlockOverlayRenderer = class {
+    render() {}
+    destroy() {}
+  };
+  context.requestAnimationFrame = (cb) => { cb(); return 1; };
+  context.cancelAnimationFrame = () => {};
+  context.attachPreviewPan = () => ({ zoomTo() {}, reset() {} });
+  await vm.runInContext("renderFramePreview()", context);
+  assert.match(viewport.innerHTML, /class="tile-grid "/);
+  assert.match(viewport.innerHTML, /<line x1="192" y1="0" x2="192" y2="256"><\/line>/);
+  assert.match(viewport.innerHTML, /<line x1="0" y1="128" x2="384" y2="128"><\/line>/);
+  assert.match(viewport.innerHTML, /class="tile-badges "/);
+  assert.match(viewport.innerHTML, /T0 · 1\.3 KiB/);
+  assert.match(viewport.innerHTML, /T1 · 840 B/);
+  assert.match(viewport.innerHTML, /T2 · 342 B/);
+  assert.match(viewport.innerHTML, /T3 · 1\.1 KiB/);
+  assert.match(viewport.innerHTML, /id="tile-grid-toggle"[^>]*checked/);
+  assert.match(viewport.innerHTML, /Tile grid \(2×2\)/);
+  assert.doesNotMatch(viewport.innerHTML, /\bstyle=/);
+});
+
+
