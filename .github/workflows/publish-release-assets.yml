@@ -1,0 +1,84 @@
+name: Publish Windows Release Assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach assets to (e.g. v0.1.0)"
+        required: true
+        type: string
+      run_id:
+        description: "GitHub Actions run ID of Build Windows Desktop (Tauri)"
+        required: true
+        type: string
+  push:
+    tags:
+      - "v*"
+  release:
+    types: [published, edited]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  upload-assets:
+    name: Upload Windows Installers to GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag and artifact run ID
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          REF_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          TAG="${INPUT_TAG:-${EVENT_TAG:-$REF_TAG}}"
+          if [ -z "$TAG" ]; then
+            echo "No release tag specified" >&2
+            exit 1
+          fi
+          RUN_ID="$INPUT_RUN_ID"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh run list -R "${{ github.repository }}" \
+              --workflow "Build Windows Desktop (Tauri)" \
+              --status success \
+              --limit 1 \
+              --json databaseId -q '.[0].databaseId')
+          fi
+          if [ -z "$RUN_ID" ]; then
+            echo "No successful Windows Desktop build run found" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Publishing artifacts from run $RUN_ID to release $TAG"
+
+      - name: Download Windows installer artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh run download "${{ steps.resolve.outputs.run_id }}" \
+            -R "${{ github.repository }}" \
+            -n OpenVideoAnalyzer-Windows-x64-standalone \
+            -D dist
+          find dist -type f -exec ls -lh {} +
+
+      - name: Compute SHA-256 checksums and upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release-files
+          cp dist/bundle/nsis/*.exe release-files/
+          cp dist/bundle/msi/*.msi release-files/
+          (cd release-files && sha256sum *.exe *.msi > SHA256SUMS.txt)
+          cat release-files/SHA256SUMS.txt
+          gh release upload "${{ steps.resolve.outputs.tag }}" \
+            release-files/*.exe \
+            release-files/*.msi \
+            release-files/SHA256SUMS.txt \
+            --clobber \
+            -R "${{ github.repository }}"
