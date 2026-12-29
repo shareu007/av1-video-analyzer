@@ -48,6 +48,7 @@ function parseSyntaxPayloads(buffer, obus, diagnostics, frames = [], maxSyntaxNo
   let sequenceContext = null;
   const referenceSlots = Array(8).fill(null);
   const tileContexts = new Map();
+  const framesById = new Map(frames.map((frame) => [frame.frameId, frame]));
   const layerKey = (obu) => `${obu.header.temporalId ?? 0}:${obu.header.spatialId ?? 0}`;
   for (const obu of obus) {
     if (!obu.complete) continue;
@@ -150,7 +151,7 @@ function parseSyntaxPayloads(buffer, obus, diagnostics, frames = [], maxSyntaxNo
         if (tileGroupSummary) obu.tileGroupSummary = tileGroupSummary;
         const isFrameHeader = parsed.summary?.frameTypeName !== undefined;
         if (isFrameHeader) obu.frameHeaderSummary = parsed.summary;
-        const frame = frames.find(({ frameId }) => frameId === obu.frameId);
+        const frame = framesById.get(obu.frameId);
         if (isFrameHeader && frame && !frame.headerSummary) frame.headerSummary = parsed.summary;
         if (isFrameHeader) {
           for (const slot of parsed.summary.invalidatedReferenceSlots ?? []) referenceSlots[slot] = null;
@@ -796,8 +797,8 @@ export async function analyzeMediaBuffer(
     : analyzeMatroskaPackets(buffer, metadata, normalizedSourceName, { maxObus, maxSyntaxNodes, maxFrames });
   report.provenance.demux = usesNativeDemux
     ? {
-      implementation: "av1scope-native-demux-worker-v1",
-      adapter: "av1scope-libavformat",
+      implementation: "ova-native-demux-worker-v1",
+      adapter: "ova-libavformat",
       adapterVersion: metadata.nativeAdapterVersion,
       featureFlags: metadata.nativeAdapterFeatureFlags,
       workerSandboxFlags: metadata.nativeWorkerSandboxFlags,
@@ -808,7 +809,7 @@ export async function analyzeMediaBuffer(
 }
 
 export function nativeDemuxResultToProbe(result) {
-  if (!result || result.protocol !== "av1scope.native-demux-worker.v1"
+  if (!result || result.protocol !== "ova.native-demux-worker.v1"
       || !result.stream || !Array.isArray(result.samples)) {
     throw new TypeError("invalid native demux worker result");
   }

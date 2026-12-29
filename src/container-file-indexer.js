@@ -166,8 +166,12 @@ export async function createContainerFileSnapshotInput(
   }
   throwIfFileIndexCancelled(signal);
   const handle = await open(inputPath, "r");
-  const sourceSize = (await handle.stat()).size;
-  await handle.close();
+  let sourceSize;
+  try {
+    sourceSize = (await handle.stat()).size;
+  } finally {
+    await handle.close();
+  }
   if (!Number.isSafeInteger(sourceSize)) throw new RangeError("input file size exceeds the safe integer range");
   const sourceFingerprint = await computeSourceFingerprint(inputPath);
   throwIfFileIndexCancelled(signal);

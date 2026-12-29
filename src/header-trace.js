@@ -16,7 +16,7 @@ export function parseHeaderTrace(text) {
       section = "Packet";
       continue;
     }
-    if (/^(OBU header|Sequence Header|Frame Header|Tile Group|Temporal Delimiter|Metadata)$/.test(content)) {
+    if (/^(OBU header|Sequence Header|Frame Header|Tile Group|Temporal Delimiter|Metadata|Padding|Video Parameter Set|Sequence Parameter Set|Picture Parameter Set|Slice Header|Slice Segment Header|Supplemental Enhancement Information|Access Unit Delimiter|End of Sequence|End of Bitstream|Frame|Uncompressed Header|Compressed Header)$/i.test(content)) {
       section = content;
       continue;
     }
@@ -53,7 +53,7 @@ export async function traceAv1Headers(
   let inputSpec = "pipe:0";
   let usePipe = true;
   if (isIsoBmffBuffer(input)) {
-    tempDir = await mkdtemp(path.join(os.tmpdir(), "av1scope-trace-"));
+    tempDir = await mkdtemp(path.join(os.tmpdir(), "ova-trace-"));
     inputSpec = path.join(tempDir, "input.mp4");
     await writeFile(inputSpec, input);
     usePipe = false;

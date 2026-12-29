@@ -33,7 +33,7 @@ test("computes exact IVF bitrate, frame-size percentiles and GOP boundaries", ()
     frame(2, 2, 60, "INTER"),
     frame(3, 3, 200, "KEY"),
   ], { timebase: { rate: 30, scale: 1 } });
-  assert.equal(result.schemaVersion, "av1scope.frame-statistics.v1");
+  assert.equal(result.schemaVersion, "ova.frame-statistics.v1");
   assert.equal(result.timingMode, "inferred");
   assert.equal(result.frameCount, 4);
   assert.equal(result.totalBytes, 410);

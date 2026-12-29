@@ -28,8 +28,8 @@ IPC 不包含文件路径、FFmpeg 指针、diagnostic text 或媒体 payload �
 npm run check:native-worker
 cmake -S native -B build/native -DCMAKE_BUILD_TYPE=Release
 cmake --build build/native --parallel
-npm run gui -- --native-demux-worker build/native/av1scope_ffmpeg_demux_worker
-node bin/av1scope.mjs analyze input.mp4 --native-demux-worker build/native/av1scope_ffmpeg_demux_worker
+npm run gui -- --native-demux-worker build/native/ova_ffmpeg_demux_worker
+node bin/open-video-analyzer.mjs analyze input.mp4 --native-demux-worker build/native/ova_ffmpeg_demux_worker
 ```
 
 该 Worker 是从 reference 到生产架构的隔离切片，不是最终沙箱。Native demux 已有一次 crash retry、Linux denylist 与行为 smoke；生产仍需固定 FFmpeg、最小 syscall allowlist/更窄 OS 权限、Tauri supervisor policy、Windows Job Object 和 Rust/Tauri owner。

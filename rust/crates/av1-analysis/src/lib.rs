@@ -3,8 +3,7 @@
 use av1_ivf::{IvfContainer, IvfFrame, ParseError as IvfParseError, parse_ivf};
 use av1_model::{Diagnostic, ObuRecord, Severity};
 use av1_structural::{
-    ParseError as ObuParseError, ParseOptions as ObuParseOptions,
-    parse_obu_sequence,
+    ParseError as ObuParseError, ParseOptions as ObuParseOptions, parse_obu_sequence,
 };
 use core::fmt;
 
@@ -213,7 +212,7 @@ mod tests {
     fn raw_obus_are_indexed_without_frames() {
         let parsed = analyze_structural(&[0x12, 0x00], AnalysisOptions::default()).unwrap();
         assert_eq!(parsed.format, InputFormat::LowOverheadObu);
-        assert!(parsed.frames.is_empty());
+        assert_eq!(parsed.frames.len(), 0);
         assert_eq!(parsed.obus.len(), 1);
         assert!(parsed.complete);
     }

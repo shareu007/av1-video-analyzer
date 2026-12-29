@@ -7,7 +7,7 @@ import test from "node:test";
 import { computeSourceFingerprint } from "../src/source-fingerprint.js";
 
 test("source fingerprint is stable and changes at either sampled edge", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-fingerprint-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-fingerprint-"));
   try {
     const firstPath = path.join(directory, "first.bin");
     const secondPath = path.join(directory, "second.bin");

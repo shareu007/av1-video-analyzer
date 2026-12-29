@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { stringifyCanonical } from "./json.js";
 
-export const LIBAOM_BUILD_MANIFEST_KIND = "av1scope-libaom-build-manifest";
+export const LIBAOM_BUILD_MANIFEST_KIND = "ova-libaom-build-manifest";
 export const LIBAOM_BUILD_MANIFEST_SCHEMA_VERSION = 2;
 export const REQUIRED_LIBAOM_INSPECTION_FEATURES = Object.freeze([
   "coefficient",

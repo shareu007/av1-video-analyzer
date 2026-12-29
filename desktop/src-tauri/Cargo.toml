@@ -1,12 +1,12 @@
 [package]
-name = "av1scope-desktop"
+name = "open-video-analyzer-desktop"
 version = "0.1.0"
-description = "AV1Scope Windows desktop shell powered by Tauri 2"
+description = "OpenVideoAnalyzer Windows desktop shell powered by Tauri 2"
 edition = "2021"
 rust-version = "1.80"
 
 [lib]
-name = "av1scope_desktop_lib"
+name = "open_video_analyzer_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

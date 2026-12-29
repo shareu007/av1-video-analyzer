@@ -1,8 +1,8 @@
 import { performanceBudgetFailures, runBenchmark } from "./benchmark-core.mjs";
 
-const rounds = Number(process.env.AV1SCOPE_BENCH_ROUNDS ?? 2);
+const rounds = Number((process.env.OVA_BENCH_ROUNDS ?? process.env.AV1SCOPE_BENCH_ROUNDS) ?? 2);
 if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 20) {
-  throw new RangeError("AV1SCOPE_BENCH_ROUNDS must be an integer from 1 through 20");
+  throw new RangeError("OVA_BENCH_ROUNDS must be an integer from 1 through 20");
 }
 
 for (let round = 1; round <= rounds; round += 1) {

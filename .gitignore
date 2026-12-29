@@ -40,7 +40,9 @@ secrets/
 credentials.json
 *.log
 
-# AV1Scope local analysis output
+# OpenVideoAnalyzer local analysis output
+*.ova.json
+*.ova-cache/
 *.av1scope.json
 *.av1scope-cache/
 

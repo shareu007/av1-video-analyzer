@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Stages the AV1Scope Node.js backend payload (bin/, src/, public/, package.json)
+ * Stages the OpenVideoAnalyzer Node.js backend payload (bin/, src/, public/, package.json)
  * and optional bundled runtimes (Node.js, FFmpeg, native workers) into
  * `desktop/src-tauri/resources/` before `tauri build`.
  */
@@ -19,9 +19,9 @@ const RUNTIME_DEST = path.join(RESOURCES_DIR, "runtime");
 function parseArgs(argv) {
   const options = {
     clean: false,
-    nodeBin: process.env.AV1SCOPE_BUNDLE_NODE_BIN || null,
-    ffmpegDir: process.env.AV1SCOPE_BUNDLE_FFMPEG_DIR || null,
-    nativeDir: process.env.AV1SCOPE_BUNDLE_NATIVE_DIR || null,
+    nodeBin: process.env.OVA_BUNDLE_NODE_BIN || null,
+    ffmpegDir: process.env.OVA_BUNDLE_FFMPEG_DIR || null,
+    nativeDir: process.env.OVA_BUNDLE_NATIVE_DIR || null,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -69,8 +69,8 @@ async function stageBackend() {
   await cp(path.join(REPO_ROOT, "package.json"), path.join(BACKEND_DEST, "package.json"));
   await mkdir(path.join(BACKEND_DEST, "bin"), { recursive: true });
   await cp(
-    path.join(REPO_ROOT, "bin", "av1scope-gui.mjs"),
-    path.join(BACKEND_DEST, "bin", "av1scope-gui.mjs"),
+    path.join(REPO_ROOT, "bin", "open-video-analyzer-gui.mjs"),
+    path.join(BACKEND_DEST, "bin", "open-video-analyzer-gui.mjs"),
   );
   await cp(path.join(REPO_ROOT, "src"), path.join(BACKEND_DEST, "src"), { recursive: true });
   await cp(path.join(REPO_ROOT, "public"), path.join(BACKEND_DEST, "public"), { recursive: true });
@@ -113,10 +113,10 @@ async function summarizeRuntime() {
   const hasFfmpeg = (await exists(path.join(RUNTIME_DEST, "ffmpeg", "bin", "ffmpeg.exe")))
     || (await exists(path.join(RUNTIME_DEST, "ffmpeg", "ffmpeg.exe")))
     || (await exists(path.join(RUNTIME_DEST, "ffmpeg", "bin", "ffmpeg")));
-  const hasNativeDemux = (await exists(path.join(RUNTIME_DEST, "native", "av1scope_ffmpeg_demux_worker.exe")))
-    || (await exists(path.join(RUNTIME_DEST, "native", "av1scope_ffmpeg_demux_worker")));
-  const hasNativeInspection = (await exists(path.join(RUNTIME_DEST, "native", "av1scope_inspection_worker.exe")))
-    || (await exists(path.join(RUNTIME_DEST, "native", "av1scope_inspection_worker")));
+  const hasNativeDemux = (await exists(path.join(RUNTIME_DEST, "native", "ova_ffmpeg_demux_worker.exe")))
+    || (await exists(path.join(RUNTIME_DEST, "native", "ova_ffmpeg_demux_worker")));
+  const hasNativeInspection = (await exists(path.join(RUNTIME_DEST, "native", "ova_inspection_worker.exe")))
+    || (await exists(path.join(RUNTIME_DEST, "native", "ova_inspection_worker")));
 
   return {
     backendRoot: BACKEND_DEST,

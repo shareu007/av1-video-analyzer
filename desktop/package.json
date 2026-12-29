@@ -1,8 +1,8 @@
 {
-  "name": "av1scope-desktop",
+  "name": "open-video-analyzer-desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "Tauri 2 Windows desktop shell for AV1Scope",
+  "description": "Tauri 2 Windows desktop shell for OpenVideoAnalyzer",
   "type": "module",
   "scripts": {
     "stage": "node scripts/stage-resources.mjs",

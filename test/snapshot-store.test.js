@@ -18,7 +18,7 @@ import {
 import { makeIvf, makeObu } from "./fixtures.js";
 
 test("snapshot store atomically commits, pages and rebuilds a report", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-snapshots-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-snapshots-"));
   try {
     const sequenceHeader = makeObu({ type: 1, payload: Buffer.from("180cffda0080", "hex") });
     const padding = makeObu({ type: 15, payload: Buffer.from([0xaa]) });
@@ -44,7 +44,7 @@ test("snapshot store atomically commits, pages and rebuilds a report", async () 
 });
 
 test("snapshot store rejects a modified chunk", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-snapshots-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-snapshots-"));
   try {
     const report = analyzeBuffer(makeObu({ type: 2 }));
     const snapshot = await writeReportSnapshot(report, root, { chunkSize: 1 });
@@ -64,7 +64,7 @@ test("snapshot store rejects a modified chunk", async () => {
 });
 
 test("snapshot store rejects a discontinuous manifest before paging", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-snapshots-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-snapshots-"));
   try {
     const report = analyzeBuffer(makeObu({ type: 2 }));
     const snapshot = await writeReportSnapshot(report, root, { chunkSize: 1 });
@@ -83,7 +83,7 @@ test("snapshot store rejects a discontinuous manifest before paging", async () =
 });
 
 test("snapshot store rejects modified manifest header data", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-snapshots-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-snapshots-"));
   try {
     const report = analyzeBuffer(makeObu({ type: 2 }), { sourceName: "original.obu" });
     const snapshot = await writeReportSnapshot(report, root);
@@ -102,7 +102,7 @@ test("snapshot store rejects modified manifest header data", async () => {
 });
 
 test("streaming snapshot writer consumes one-pass collections without changing the ID", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-snapshots-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-snapshots-"));
   try {
     const report = analyzeBuffer(Buffer.concat(Array(5).fill(makeObu({ type: 2 }))));
     const { frames, obus, syntaxNodes, diagnostics, ...header } = report;
@@ -128,7 +128,7 @@ test("streaming snapshot writer consumes one-pass collections without changing t
 });
 
 test("snapshot staging cleanup only removes recognized expired transaction directories", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-snapshots-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-snapshots-"));
   try {
     const pending = ".pending.123.00000000-0000-4000-8000-000000000000.tmp";
     await mkdir(path.join(root, pending));

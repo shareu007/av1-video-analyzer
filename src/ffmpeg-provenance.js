@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { stringifyCanonical } from "./json.js";
 
-export const FFMPEG_BUILD_MANIFEST_KIND = "av1scope-ffmpeg-build-manifest";
+export const FFMPEG_BUILD_MANIFEST_KIND = "ova-ffmpeg-build-manifest";
 export const FFMPEG_BUILD_MANIFEST_SCHEMA_VERSION = 1;
 export const REQUIRED_FFMPEG_BUNDLE_LIBRARIES = Object.freeze([
   "libavcodec",
@@ -28,7 +28,7 @@ const REQUIRED_CONFIGURE_FLAGS = Object.freeze([
   "--disable-static",
   "--enable-libaom",
   "--enable-shared",
-  "--prefix=/av1scope-ffmpeg",
+  "--prefix=/ova-ffmpeg",
 ]);
 const REQUIRED_FEATURES = Object.freeze({
   bsfs: Object.freeze(["trace_headers"]),
@@ -109,7 +109,7 @@ function normalizeFeatures(value) {
       requireNonEmpty: true,
     });
     if (required.some((item) => !actual.includes(item))) {
-      throw new TypeError(`features.${name} is missing a required AV1Scope capability`);
+      throw new TypeError(`features.${name} is missing a required OpenVideoAnalyzer capability`);
     }
     return [name, actual];
   }));
@@ -193,7 +193,7 @@ export function computeFfmpegSbomSerialNumber(buildId) {
     throw new TypeError("buildId must be a lowercase 40-hex digest");
   }
   const bytes = Buffer.from(createHash("sha256")
-    .update(`av1scope-ffmpeg-bundle:${buildId}`)
+    .update(`ova-ffmpeg-bundle:${buildId}`)
     .digest()
     .subarray(0, 16));
   bytes[6] = (bytes[6] & 0x0f) | 0x50;

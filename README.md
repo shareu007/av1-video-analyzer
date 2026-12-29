@@ -1,4 +1,4 @@
-# AV1Scope
+# OpenVideoAnalyzer
 
 An AV1 bitstream analyzer with a local browser interface and a command-line tool for codec development and media debugging.
 
@@ -22,13 +22,13 @@ Open **http://127.0.0.1:4173**, then drop a video file or load the built-in samp
 
 ```bash
 # Analyze a stream
-node bin/av1scope.mjs analyze input.ivf --output report.json
+node bin/open-video-analyzer.mjs analyze input.ivf --output report.json
 
 # Index a large file
-node bin/av1scope.mjs index large.webm --snapshot-dir .av1scope-cache
+node bin/open-video-analyzer.mjs index large.webm --snapshot-dir .ova-cache
 
 # Compare two streams
-node bin/av1scope.mjs compare reference.ivf candidate.ivf --output metrics.json
+node bin/open-video-analyzer.mjs compare reference.ivf candidate.ivf --output metrics.json
 ```
 
 ## Development

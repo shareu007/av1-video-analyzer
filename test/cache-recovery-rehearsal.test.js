@@ -39,7 +39,7 @@ async function fixture(root) {
 }
 
 test("cache recovery rehearsal rebuilds only an isolated clone", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-recovery-test-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-recovery-test-"));
   try {
     const data = await fixture(root);
     const parentManifest = path.join(root, data.parent.snapshotId, "manifest.json");
@@ -47,7 +47,7 @@ test("cache recovery rehearsal rebuilds only an isolated clone", async () => {
     const first = await rehearseSnapshotCacheRecovery(root, data.parent.snapshotId);
     const second = await rehearseSnapshotCacheRecovery(root, data.parent.snapshotId);
 
-    assert.equal(first.kind, "av1scope-cache-recovery-rehearsal");
+    assert.equal(first.kind, "ova-cache-recovery-rehearsal");
     assert.equal(first.parentSnapshotId, data.parent.snapshotId);
     assert.equal(first.checkpointId, second.checkpointId);
     assert.deepEqual(first.content, {

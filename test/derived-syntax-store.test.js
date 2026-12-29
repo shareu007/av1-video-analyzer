@@ -19,7 +19,7 @@ import { writeReportSnapshot } from "../src/snapshot-store.js";
 import { makeObu } from "./fixtures.js";
 
 test("derived syntax snapshots are content-addressed, replayable and immutable", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-derived-syntax-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-derived-syntax-"));
   try {
     const input = makeObu({ type: 1, payload: Buffer.from("180cffda0080", "hex") });
     const report = analyzeBuffer(input, { sourceName: "sequence.obu" });
@@ -70,7 +70,7 @@ test("derived syntax snapshots are content-addressed, replayable and immutable",
 });
 
 test("derived syntax parent index rebuilds after store changes or cache corruption", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-derived-index-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-derived-index-"));
   try {
     const input = makeObu({ type: 1, payload: Buffer.from("180cffda0080", "hex") });
     const report = analyzeBuffer(input);
@@ -112,7 +112,7 @@ test("derived syntax parent index rebuilds after store changes or cache corrupti
 });
 
 test("derived syntax reader rejects content and parent binding tampering", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-derived-tamper-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-derived-tamper-"));
   try {
     const input = makeObu({ type: 5, payload: Buffer.from([1, 0, 1, 0, 2, 0x80]) });
     const report = analyzeBuffer(input, { sourceName: "metadata.obu" });
@@ -140,7 +140,7 @@ test("derived syntax reader rejects content and parent binding tampering", async
 });
 
 test("derived syntax snapshot binds frame inspection to an earlier sequence header", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-derived-context-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-derived-context-"));
   try {
     const input = Buffer.from(
       "REtJRgAAIABBVjAxEAAQAAEAAAABAAAAAQAAAAAAAAAYAAAAAAAAAAAAAAASAAoGGAz/2gCAMgwYAAAAUAAAAKmOWNQ=",
@@ -184,7 +184,7 @@ test("derived syntax snapshot binds frame inspection to an earlier sequence head
 });
 
 test("derived syntax snapshot content-addresses standalone Tile Group frame context", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-derived-tile-context-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-derived-tile-context-"));
   try {
     const ivf = Buffer.from(
       "REtJRgAAIABBVjAxEAAQAAEAAAABAAAAAQAAAAAAAAAYAAAAAAAAAAAAAAASAAoGGAz/2gCAMgwYAAAAUAAAAKmOWNQ=",
@@ -260,7 +260,7 @@ test("derived syntax snapshot content-addresses standalone Tile Group frame cont
 });
 
 test("derived syntax cleanup removes only old staging directories", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-derived-cleanup-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-derived-cleanup-"));
   try {
     const derivedRoot = path.join(root, "derived-syntax");
     const old = path.join(derivedRoot, ".pending.42.12345678-1234-1234-1234-123456789abc.tmp");

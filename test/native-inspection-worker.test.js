@@ -49,8 +49,8 @@ function buildLibaomBridgeWorker(cc, directory) {
   const executable = path.join(directory, "libaom-bridge-worker");
   const build = command(cc, [
     "-std=c11", "-pedantic", "-Wall", "-Wextra", "-Werror",
-    "-DAV1SCOPE_ADAPTER_BUILD=1",
-    "-DAV1SCOPE_LIBAOM_BUILD_ID=\"test-patched-fork-build-0000000000000001\"",
+    "-DOVA_ADAPTER_BUILD=1",
+    "-DOVA_LIBAOM_BUILD_ID=\"test-patched-fork-build-0000000000000001\"",
     "-I", "native/include",
     "native/inspection_worker.c", "native/libaom_inspection_adapter.c",
     "native/test/libaom-patch-stub.c",
@@ -65,8 +65,8 @@ function buildBuiltinLibaomInspectionWorker(cc, directory) {
   const executable = path.join(directory, "libaom-builtin-inspection-worker");
   const build = command(cc, [
     "-std=c11", "-pedantic", "-Wall", "-Wextra", "-Werror",
-    "-DAV1SCOPE_ADAPTER_BUILD=1",
-    "-DAV1SCOPE_LIBAOM_BUILD_ID=\"fixture-inspection-build-00000000001\"",
+    "-DOVA_ADAPTER_BUILD=1",
+    "-DOVA_LIBAOM_BUILD_ID=\"fixture-inspection-build-00000000001\"",
     "-I", "native/test/libaom-fixture",
     "-I", "native/include",
     "native/inspection_worker.c", "native/libaom_inspection_adapter.c",
@@ -146,7 +146,7 @@ test("native inspection mock worker completes the isolated BlockRecord pipeline"
     context.skip("C11 compiler unavailable");
     return;
   }
-  const temporary = await mkdtemp(path.join(os.tmpdir(), "av1scope-inspection-worker-"));
+  const temporary = await mkdtemp(path.join(os.tmpdir(), "ova-inspection-worker-"));
   try {
     const executable = buildMockWorker(cc, temporary);
     const report = analyzeBuffer(DEMO_IVF, { sourceName: "demo.ivf" });
@@ -156,7 +156,7 @@ test("native inspection mock worker completes the isolated BlockRecord pipeline"
       spawnImpl: (name, args, options) => spawn(name, args, options),
     });
     assert.equal(overlay.schemaVersion, 1);
-    assert.equal(overlay.provenance.producer, "av1scope-test-mock");
+    assert.equal(overlay.provenance.producer, "ova-test-mock");
     assert.equal(overlay.provenance.build, "not-a-production-adapter");
     assert.match(overlay.provenance.workerExecutable.sha256, /^[0-9a-f]{64}$/u);
     assert.equal(overlay.frames.length, 1);
@@ -193,7 +193,7 @@ test("native inspection mock worker completes the isolated BlockRecord pipeline"
       timeoutMs: 5_000,
     });
     const guiReport = JSON.parse(guiResult.json);
-    assert.equal(guiReport.blockOverlay.provenance.producer, "av1scope-test-mock");
+    assert.equal(guiReport.blockOverlay.provenance.producer, "ova-test-mock");
     assert.equal(guiReport.blockOverlay.frames[0].blocks[0].qindex, 92);
     assert.equal(guiReport.blockOverlay.frames[0].blocks[0].miRow, 0);
     assert.equal(guiReport.blockOverlay.frames[0].blocks[0].quantDelta, 2);
@@ -259,7 +259,7 @@ test("instrumented libaom bridge preserves real-producer event semantics through
     context.skip("C11 compiler unavailable");
     return;
   }
-  const temporary = await mkdtemp(path.join(os.tmpdir(), "av1scope-libaom-bridge-worker-"));
+  const temporary = await mkdtemp(path.join(os.tmpdir(), "ova-libaom-bridge-worker-"));
   try {
     const executable = buildLibaomBridgeWorker(cc, temporary);
     const report = analyzeBuffer(DEMO_IVF, { sourceName: "demo.ivf" });
@@ -297,7 +297,7 @@ test("built-in CONFIG_INSPECTION producer maps upstream MI data through Worker I
     context.skip("C11 compiler unavailable");
     return;
   }
-  const temporary = await mkdtemp(path.join(os.tmpdir(), "av1scope-libaom-builtin-worker-"));
+  const temporary = await mkdtemp(path.join(os.tmpdir(), "ova-libaom-builtin-worker-"));
   try {
     const executable = buildBuiltinLibaomInspectionWorker(cc, temporary);
     const report = analyzeBuffer(DEMO_IVF, { sourceName: "demo.ivf" });

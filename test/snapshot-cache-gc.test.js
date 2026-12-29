@@ -57,7 +57,7 @@ async function fixture(root) {
 }
 
 test("cache GC is reference-aware, dry-run by default and deletes only recoverable cache", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-cache-gc-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-cache-gc-"));
   try {
     const data = await fixture(root);
     const indexDirectory = path.join(root, "indexes", "derived-syntax", data.parent.snapshotId);

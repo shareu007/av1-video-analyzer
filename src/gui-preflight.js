@@ -8,15 +8,22 @@ const MODULE_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_GUI_PUBLIC_DIRECTORY = path.resolve(MODULE_DIRECTORY, "../public");
 const REQUIRED_GUI_ASSETS = Object.freeze([
   "index.html",
+  "favicon.svg",
   "styles.css",
   "app.js",
+  "analysis-modes.js",
+  "block-annotations.js",
   "block-renderer.js",
-  "trace-compare.js",
-  "keyboard-navigation.js",
-  "csv.js",
-  "frame-table.js",
   "block-statistics.js",
+  "csv.js",
   "demo-sample.js",
+  "frame-references.js",
+  "frame-table.js",
+  "keyboard-navigation.js",
+  "preview-model.js",
+  "preview-pan.js",
+  "reference-state.js",
+  "trace-compare.js",
 ]);
 const MAX_VERSION_OUTPUT_BYTES = 8 * 1024;
 
@@ -224,7 +231,7 @@ export async function inspectGuiPreflight({
   const snapshotStore = snapshotDirectory !== null && snapshotCheck.ok;
   return {
     schemaVersion: "gui-preflight-v1",
-    service: "av1scope-gui",
+    service: "open-video-analyzer-gui",
     ok,
     status: ok ? degraded ? "degraded" : "ready" : "error",
     runtime: {

@@ -3,7 +3,7 @@
 ## 命令
 
 ```bash
-av1scope batch <directory> [--recursive] [--extensions obu,ivf,mp4,webm] \
+ova batch <directory> [--recursive] [--extensions obu,ivf,mp4,webm] \
   [--jobs 2] [--max-files 10000] [--max-file-bytes 268435456] \
   [--snapshot-dir ./snapshots] [--csv] [--output batch.json]
 ```
@@ -23,7 +23,7 @@ av1scope batch <directory> [--recursive] [--extensions obu,ivf,mp4,webm] \
 
 ```text
 schemaVersion: 1
-kind: "av1scope-batch-analysis"
+kind: "ova-batch-analysis"
 rootName: string
 configuration: {
   recursive, extensions, maxFiles, maxFileBytes,
@@ -48,4 +48,4 @@ CSV 每个文件一行，使用 RFC 4180 风格双引号转义。它是机器批
 
 ## 当前边界
 
-Batch 是有界并发的 eager 分析，每个 worker 最多完整读取一个 `maxFileBytes` 输入。超过默认 256 MiB 的单文件应使用 `av1scope index` 流式建立 Snapshot。Batch 不替代未来 Rust scheduler 的按字节背压、进程沙箱或断点任务队列。
+Batch 是有界并发的 eager 分析，每个 worker 最多完整读取一个 `maxFileBytes` 输入。超过默认 256 MiB 的单文件应使用 `ova index` 流式建立 Snapshot。Batch 不替代未来 Rust scheduler 的按字节背压、进程沙箱或断点任务队列。

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Builds the instrumented libaom v3.12.1 block inspection worker
- * (`av1scope_inspection_worker.exe` + `av1scope_libaom_inspection.dll`) on Windows,
+ * (`ova_inspection_worker.exe` + `ova_libaom_inspection.dll`) on Windows,
  * stages both binaries into `desktop/src-tauri/resources/runtime/native/`, and
  * runs an end-to-end block inspection smoke test against the built-in AV1 sample.
  */
@@ -23,11 +23,11 @@ const REPO_ROOT = path.resolve(DESKTOP_DIR, "..");
 const PATCH_FILE = path.join(REPO_ROOT, "patches", "libaom-v3.12.1-inspection.patch");
 const NATIVE_DEST = path.join(DESKTOP_DIR, "src-tauri", "resources", "runtime", "native");
 
-const LIBAOM_REPO = process.env.AV1SCOPE_LIBAOM_REPO || "https://aomedia.googlesource.com/aom";
-const LIBAOM_TAG = process.env.AV1SCOPE_LIBAOM_TAG || "v3.12.1";
-const BUILD_ROOT = process.env.AV1SCOPE_WIN_INSPECTION_BUILD_DIR
-  ? path.resolve(process.env.AV1SCOPE_WIN_INSPECTION_BUILD_DIR)
-  : path.join(os.tmpdir(), "av1scope-win-libaom-v3.12.1");
+const LIBAOM_REPO = process.env.OVA_LIBAOM_REPO || "https://aomedia.googlesource.com/aom";
+const LIBAOM_TAG = process.env.OVA_LIBAOM_TAG || "v3.12.1";
+const BUILD_ROOT = process.env.OVA_WIN_INSPECTION_BUILD_DIR
+  ? path.resolve(process.env.OVA_WIN_INSPECTION_BUILD_DIR)
+  : path.join(os.tmpdir(), "ova-win-libaom-v3.12.1");
 
 function run(command, args, { cwd = REPO_ROOT } = {}) {
   process.stdout.write(`> ${command} ${args.join(" ")}\n`);
@@ -69,7 +69,7 @@ async function main() {
   await rm(BUILD_ROOT, { recursive: true, force: true });
   await mkdir(BUILD_ROOT, { recursive: true });
 
-  // 1. Shallow clone libaom v3.12.1 and apply AV1Scope inspection patch
+  // 1. Shallow clone libaom v3.12.1 and apply OpenVideoAnalyzer inspection patch
   run("git", ["clone", "--depth", "1", "--branch", LIBAOM_TAG, LIBAOM_REPO, aomSrc]);
   run("git", ["apply", "--whitespace=nowarn", PATCH_FILE], { cwd: aomSrc });
 
@@ -93,28 +93,28 @@ async function main() {
   const aomLib = (await findFile(aomBuild, "aom.lib")) || (await findFile(aomBuild, "libaom.a"));
   if (!aomLib) throw new Error(`Could not locate built libaom static library under ${aomBuild}`);
 
-  // 3. Build av1scope_libaom_inspection + av1scope_inspection_worker
+  // 3. Build ova_libaom_inspection + ova_inspection_worker
   const buildId = `libaom-${LIBAOM_TAG}-win-x64-inspection`;
   run("cmake", [
     "-S", path.join(REPO_ROOT, "native"),
     "-B", nativeBuild,
     "-DCMAKE_BUILD_TYPE=Release",
-    "-DAV1SCOPE_BUILD_FFMPEG_DEMUX=OFF",
-    `-DAV1SCOPE_LIBAOM_SOURCE_DIR=${aomSrc}`,
-    `-DAV1SCOPE_LIBAOM_BUILD_DIR=${aomBuild}`,
-    `-DAV1SCOPE_LIBAOM_LIBRARY=${aomLib}`,
-    `-DAV1SCOPE_LIBAOM_BUILD_ID=${buildId}`,
+    "-DOVA_BUILD_FFMPEG_DEMUX=OFF",
+    `-DOVA_LIBAOM_SOURCE_DIR=${aomSrc}`,
+    `-DOVA_LIBAOM_BUILD_DIR=${aomBuild}`,
+    `-DOVA_LIBAOM_LIBRARY=${aomLib}`,
+    `-DOVA_LIBAOM_BUILD_ID=${buildId}`,
   ]);
   run("cmake", [
     "--build", nativeBuild,
     "--config", "Release",
-    "--target", "av1scope_inspection_worker",
+    "--target", "ova_inspection_worker",
     "--parallel", jobs,
   ]);
 
   const workerName = process.platform === "win32"
-    ? "av1scope_inspection_worker.exe"
-    : "av1scope_inspection_worker";
+    ? "ova_inspection_worker.exe"
+    : "ova_inspection_worker";
   const workerPath = await findFile(nativeBuild, workerName);
   if (!workerPath) throw new Error(`Could not locate ${workerName} under ${nativeBuild}`);
 
@@ -123,7 +123,7 @@ async function main() {
   const stagedWorker = path.join(NATIVE_DEST, workerName);
   await cp(workerPath, stagedWorker);
 
-  for (const dllName of ["av1scope_libaom_inspection.dll", "libav1scope_libaom_inspection.so"]) {
+  for (const dllName of ["ova_libaom_inspection.dll", "libova_libaom_inspection.so"]) {
     const libPath = await findFile(nativeBuild, dllName);
     if (libPath) {
       await cp(libPath, path.join(NATIVE_DEST, path.basename(libPath)));

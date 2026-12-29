@@ -23,8 +23,8 @@ const AOM_PATENT_LICENSE = "LicenseRef-AOM-Patent-License-1.0";
 
 function parseArguments(args) {
   const options = {
-    sourceDirectory: process.env.AV1SCOPE_LIBAOM_SOURCE_DIR
-      ? path.resolve(process.env.AV1SCOPE_LIBAOM_SOURCE_DIR)
+    sourceDirectory: (process.env.OVA_LIBAOM_SOURCE_DIR ?? process.env.AV1SCOPE_LIBAOM_SOURCE_DIR)
+      ? path.resolve((process.env.OVA_LIBAOM_SOURCE_DIR ?? process.env.AV1SCOPE_LIBAOM_SOURCE_DIR))
       : path.resolve(projectDirectory, "../aom"),
     patchedSourceDirectory: null,
     libaomBuildDirectory: path.resolve(projectDirectory, "build/libaom-inspection"),
@@ -325,8 +325,8 @@ const patchedSourceDirectory = await preparePatchedSource(
 const producerFiles = [
   path.join(projectDirectory, "native/libaom_builtin_inspection_patch.c"),
   path.join(projectDirectory, "native/libaom_inspection_adapter.c"),
-  path.join(projectDirectory, "native/include/av1scope_libaom_patch.h"),
-  path.join(projectDirectory, "native/include/av1scope_inspection.h"),
+  path.join(projectDirectory, "native/include/ova_libaom_patch.h"),
+  path.join(projectDirectory, "native/include/ova_inspection.h"),
 ];
 const producerSha256 = await hashFiles(producerFiles);
 const libaomConfigureArguments = [
@@ -362,7 +362,7 @@ const buildInputs = {
     archiveSha256: source.archiveSha256,
   },
   patch: {
-    revision: "av1scope-libaom-inspection-v1",
+    revision: "ova-libaom-inspection-v1",
     patchSetSha256: patchSha256,
     producerSha256,
     file: { path: "compliance/libaom-v3.12.1-inspection.patch", sha256: patchSha256 },
@@ -376,7 +376,7 @@ const buildInputs = {
       ["cmake", "--build", "${LIBAOM_BUILD}", "--config", "Release",
         "--target", "aom", "--parallel", "4"],
       ["cmake", "--build", "${NATIVE_BUILD}", "--config", "Release",
-        "--target", "av1scope_inspection_worker", "--parallel", "4"],
+        "--target", "ova_inspection_worker", "--parallel", "4"],
     ],
     cflags,
     features: [...REQUIRED_LIBAOM_INSPECTION_FEATURES],
@@ -390,21 +390,21 @@ await run("cmake", [
   "-S", path.join(projectDirectory, "native"),
   "-B", options.nativeBuildDirectory,
   "-DCMAKE_BUILD_TYPE=Release",
-  `-DAV1SCOPE_LIBAOM_SOURCE_DIR=${patchedSourceDirectory}`,
-  `-DAV1SCOPE_LIBAOM_BUILD_DIR=${options.libaomBuildDirectory}`,
-  `-DAV1SCOPE_LIBAOM_LIBRARY=${libaomLibrary}`,
-  `-DAV1SCOPE_LIBAOM_BUILD_ID=${buildId}`,
+  `-DOVA_LIBAOM_SOURCE_DIR=${patchedSourceDirectory}`,
+  `-DOVA_LIBAOM_BUILD_DIR=${options.libaomBuildDirectory}`,
+  `-DOVA_LIBAOM_LIBRARY=${libaomLibrary}`,
+  `-DOVA_LIBAOM_BUILD_ID=${buildId}`,
 ], { environment: buildEnvironment });
 await run("cmake", [
   "--build", options.nativeBuildDirectory, "--config", "Release",
-  "--target", "av1scope_inspection_worker", "--parallel", "4",
+  "--target", "ova_inspection_worker", "--parallel", "4",
 ], { environment: buildEnvironment });
 await run("cmake", [
   "--build", options.nativeBuildDirectory, "--config", "Release",
-  "--target", "av1scope_crash_after_stdin", "--parallel", "4",
+  "--target", "ova_crash_after_stdin", "--parallel", "4",
 ], { environment: buildEnvironment });
 const workerName = process.platform === "win32"
-  ? "av1scope_inspection_worker.exe" : "av1scope_inspection_worker";
+  ? "ova_inspection_worker.exe" : "ova_inspection_worker";
 const worker = await discoverNativeWorker("inspection", {
   environment: {},
   candidatePaths: [
@@ -426,13 +426,13 @@ if (overlay.provenance.producer !== "libaom-inspect-v1"
   throw new Error("real libaom inspection smoke returned unexpected provenance or blocks");
 }
 const patchLibrary = await firstExisting([
-  path.join(options.nativeBuildDirectory, "libav1scope_libaom_builtin_patch.a"),
-  path.join(options.nativeBuildDirectory, "Release", "av1scope_libaom_builtin_patch.lib"),
+  path.join(options.nativeBuildDirectory, "libova_libaom_builtin_patch.a"),
+  path.join(options.nativeBuildDirectory, "Release", "ova_libaom_builtin_patch.lib"),
 ], "built-in libaom patch library");
 const inspectionAdapter = await firstExisting([
-  path.join(options.nativeBuildDirectory, "libav1scope_libaom_inspection.so"),
-  path.join(options.nativeBuildDirectory, "libav1scope_libaom_inspection.dylib"),
-  path.join(options.nativeBuildDirectory, "Release", "av1scope_libaom_inspection.dll"),
+  path.join(options.nativeBuildDirectory, "libova_libaom_inspection.so"),
+  path.join(options.nativeBuildDirectory, "libova_libaom_inspection.dylib"),
+  path.join(options.nativeBuildDirectory, "Release", "ova_libaom_inspection.dll"),
 ], "libaom inspection adapter");
 const artifactDigests = {
   libaom: sha256(await readFile(libaomLibrary)),
@@ -442,7 +442,7 @@ const artifactDigests = {
 };
 const receipt = {
   schemaVersion: 1,
-  kind: "av1scope-libaom-development-build-receipt",
+  kind: "ova-libaom-development-build-receipt",
   releaseEligible: false,
   reason: source.dirty
     ? "dirty source tree; no release manifest was generated"
@@ -467,16 +467,16 @@ if (!source.dirty) {
   const bundledPatch = path.join(complianceDirectory, "libaom-v3.12.1-inspection.patch");
   const bundledLicense = path.join(licenseDirectory, "libaom-LICENSE.txt");
   const bundledPatents = path.join(licenseDirectory, "libaom-PATENTS.txt");
-  const patchNotice = path.join(licenseDirectory, "av1scope-inspection-NOTICE.txt");
+  const patchNotice = path.join(licenseDirectory, "ova-inspection-NOTICE.txt");
   await copyFile(patchFile, bundledPatch);
   await copyFile(path.join(options.sourceDirectory, "LICENSE"), bundledLicense);
   await copyFile(path.join(options.sourceDirectory, "PATENTS"), bundledPatents);
   const noticeBytes = Buffer.from(
-    "AV1Scope libaom inspection integration\n"
+    "OpenVideoAnalyzer libaom inspection integration\n"
     + `Source: ${source.repository} @ ${source.revision}\n`
     + "libaom license: BSD-2-Clause\n"
     + "Patent terms: Alliance for Open Media Patent License 1.0 (see libaom-PATENTS.txt)\n"
-    + `Inspection patch: av1scope-libaom-inspection-v1 (${patchSha256})\n`,
+    + `Inspection patch: ova-libaom-inspection-v1 (${patchSha256})\n`,
   );
   await writeFile(patchNotice, noticeBytes);
   const inventoryFiles = [bundledLicense, bundledPatents, patchNotice].map((target) => ({
@@ -487,7 +487,7 @@ if (!source.dirty) {
   }
   const licenseInventory = {
     schemaVersion: 1,
-    kind: "av1scope-license-inventory",
+    kind: "ova-license-inventory",
     buildId,
     components: [
       {
@@ -498,7 +498,7 @@ if (!source.dirty) {
         files: inventoryFiles.slice(0, 2),
       },
       {
-        name: "av1scope-libaom-inspection-integration",
+        name: "ova-libaom-inspection-integration",
         version: "1",
         licenses: ["NOASSERTION"],
         files: inventoryFiles.slice(2),
@@ -516,15 +516,15 @@ if (!source.dirty) {
     metadata: {
       component: {
         type: "application",
-        name: "av1scope-inspection-worker",
+        name: "ova-inspection-worker",
         version: buildId,
-        "bom-ref": `av1scope-inspection-worker@${buildId}`,
+        "bom-ref": `ova-inspection-worker@${buildId}`,
       },
       properties: [
-        { name: "av1scope:source-date-epoch", value: String(source.sourceDateEpoch) },
-        { name: "av1scope:libaom-revision", value: source.revision },
-        { name: "av1scope:libaom-archive-sha256", value: source.archiveSha256 },
-        { name: "av1scope:patch-set-sha256", value: patchSha256 },
+        { name: "ova:source-date-epoch", value: String(source.sourceDateEpoch) },
+        { name: "ova:libaom-revision", value: source.revision },
+        { name: "ova:libaom-archive-sha256", value: source.archiveSha256 },
+        { name: "ova:patch-set-sha256", value: patchSha256 },
       ],
     },
     components: [
@@ -542,37 +542,37 @@ if (!source.dirty) {
       },
       {
         type: "library",
-        name: "av1scope-libaom-builtin-patch",
+        name: "ova-libaom-builtin-patch",
         version: buildId,
-        "bom-ref": `av1scope-libaom-builtin-patch@${buildId}`,
+        "bom-ref": `ova-libaom-builtin-patch@${buildId}`,
         hashes: [{ alg: "SHA-256", content: artifactDigests.patchLibrary }],
       },
       {
         type: "library",
-        name: "av1scope-libaom-inspection-adapter",
+        name: "ova-libaom-inspection-adapter",
         version: buildId,
-        "bom-ref": `av1scope-libaom-inspection-adapter@${buildId}`,
+        "bom-ref": `ova-libaom-inspection-adapter@${buildId}`,
         hashes: [{ alg: "SHA-256", content: artifactDigests.inspectionAdapter }],
       },
       {
         type: "application",
-        name: "av1scope-inspection-worker",
+        name: "ova-inspection-worker",
         version: buildId,
-        "bom-ref": `av1scope-inspection-worker@${buildId}`,
+        "bom-ref": `ova-inspection-worker@${buildId}`,
         hashes: [{ alg: "SHA-256", content: artifactDigests.inspectionWorker }],
       },
     ],
     dependencies: [
       {
-        ref: `av1scope-inspection-worker@${buildId}`,
-        dependsOn: [`av1scope-libaom-inspection-adapter@${buildId}`],
+        ref: `ova-inspection-worker@${buildId}`,
+        dependsOn: [`ova-libaom-inspection-adapter@${buildId}`],
       },
       {
-        ref: `av1scope-libaom-inspection-adapter@${buildId}`,
-        dependsOn: [`av1scope-libaom-builtin-patch@${buildId}`],
+        ref: `ova-libaom-inspection-adapter@${buildId}`,
+        dependsOn: [`ova-libaom-builtin-patch@${buildId}`],
       },
       {
-        ref: `av1scope-libaom-builtin-patch@${buildId}`,
+        ref: `ova-libaom-builtin-patch@${buildId}`,
         dependsOn: [`libaom@${source.revision}`],
       },
     ],
@@ -616,8 +616,8 @@ if (!source.dirty) {
   await run(process.execPath, [path.join(projectDirectory, "scripts/check-libaom-provenance.mjs")], {
     environment: {
       ...process.env,
-      AV1SCOPE_LIBAOM_BUILD_MANIFEST: releaseManifestPath,
-      AV1SCOPE_REQUIRE_LIBAOM_PRODUCER: "1",
+      OVA_LIBAOM_BUILD_MANIFEST: releaseManifestPath,
+      OVA_REQUIRE_LIBAOM_PRODUCER: "1",
     },
   });
 }
@@ -628,18 +628,18 @@ await access(goldenManifest);
 await run(process.execPath, [path.join(projectDirectory, "scripts/check-libaom-block-golden.mjs")], {
   environment: {
     ...process.env,
-    AV1SCOPE_LIBAOM_BLOCK_GOLDEN_MANIFEST: goldenManifest,
-    AV1SCOPE_NATIVE_INSPECTION_WORKER: worker.path,
-    AV1SCOPE_LIBAOM_EXPECTED_BUILD_ID: buildId,
+    OVA_LIBAOM_BLOCK_GOLDEN_MANIFEST: goldenManifest,
+    OVA_NATIVE_INSPECTION_WORKER: worker.path,
+    OVA_LIBAOM_EXPECTED_BUILD_ID: buildId,
   },
 });
 if (releaseManifestPath) {
   await run(process.execPath, [path.join(projectDirectory, "scripts/check-libaom-crash-replay.mjs")], {
     environment: {
       ...process.env,
-      AV1SCOPE_LIBAOM_BUILD_MANIFEST: releaseManifestPath,
-      AV1SCOPE_LIBAOM_BLOCK_GOLDEN_MANIFEST: goldenManifest,
-      AV1SCOPE_REQUIRE_LIBAOM_PRODUCER: "1",
+      OVA_LIBAOM_BUILD_MANIFEST: releaseManifestPath,
+      OVA_LIBAOM_BLOCK_GOLDEN_MANIFEST: goldenManifest,
+      OVA_REQUIRE_LIBAOM_PRODUCER: "1",
     },
   });
 }

@@ -9,7 +9,7 @@ import {
 import { readSnapshotManifest, readSnapshotPage } from "./snapshot-store.js";
 
 export const SNAPSHOT_QUERY_SCHEMA_VERSION = 1;
-export const SNAPSHOT_QUERY_KIND = "av1scope-snapshot-query-page";
+export const SNAPSHOT_QUERY_KIND = "ova-snapshot-query-page";
 export const MAX_SNAPSHOT_QUERY_LIMIT = 1_000;
 
 const COLLECTIONS = new Set(["frames", "obus", "syntaxNodes", "diagnostics"]);

@@ -7,7 +7,7 @@ import { PARSER_NAME, PARSER_VERSION } from "./model.js";
 import { readSnapshotManifest, readSnapshotPage } from "./snapshot-store.js";
 
 export const DERIVED_SYNTAX_SCHEMA_VERSION = 1;
-export const DERIVED_SYNTAX_KIND = "av1scope-derived-syntax-snapshot";
+export const DERIVED_SYNTAX_KIND = "ova-derived-syntax-snapshot";
 const DERIVED_DIRECTORY_NAME = "derived-syntax";
 const DERIVED_INDEX_DIRECTORY_NAME = "indexes/derived-syntax";
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
@@ -72,7 +72,7 @@ function indexPayload(index) {
 
 function validateDerivedSyntaxIndex(index, parentSnapshotId, storeRevision, indexId) {
   if (!index || index.schemaVersion !== 1 ||
-      index.kind !== "av1scope-derived-syntax-index" ||
+      index.kind !== "ova-derived-syntax-index" ||
       index.parentSnapshotId !== parentSnapshotId ||
       index.storeRevision !== storeRevision || index.indexId !== indexId ||
       sha256(stringifyCanonical(indexPayload(index))) !== indexId ||
@@ -123,7 +123,7 @@ export async function rebuildDerivedSyntaxIndex(rootDirectory, parentSnapshotId)
     left.derivedSnapshotId.localeCompare(right.derivedSnapshotId));
   const payload = {
     schemaVersion: 1,
-    kind: "av1scope-derived-syntax-index",
+    kind: "ova-derived-syntax-index",
     parentSnapshotId,
     storeRevision,
     entries,
@@ -215,7 +215,7 @@ function validateInspection(inspection, request) {
     throw new TypeError("derived syntax inspection must be an object");
   }
   if (inspection.schemaVersion !== 1 ||
-      inspection.kind !== "av1scope-snapshot-syntax-inspection" ||
+      inspection.kind !== "ova-snapshot-syntax-inspection" ||
       inspection.obuId !== request.obuId || !Array.isArray(inspection.nodes) ||
       !Array.isArray(inspection.diagnostics)) {
     throw new Error("derived syntax inspection shape is invalid");
@@ -367,7 +367,7 @@ export async function listDerivedSyntaxSnapshots(
   const index = await readDerivedSyntaxIndex(rootDirectory, parentSnapshotId);
   return {
     schemaVersion: 1,
-    kind: "av1scope-derived-syntax-page",
+    kind: "ova-derived-syntax-page",
     parentSnapshotId,
     offset,
     limit,

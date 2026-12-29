@@ -20,7 +20,7 @@ async function decodeGrayFrame(input, frameIndex, { ffmpegPath, timeoutMs, signa
   let inputSpec = "pipe:0";
   let usePipe = true;
   if (isIsoBmffBuffer(input)) {
-    tempDir = await mkdtemp(path.join(os.tmpdir(), "av1scope-cmp-"));
+    tempDir = await mkdtemp(path.join(os.tmpdir(), "ova-cmp-"));
     inputSpec = path.join(tempDir, "input.mp4");
     await writeFile(inputSpec, input);
     usePipe = false;

@@ -14,9 +14,9 @@ import { inspectReportFramesInNativeWorker } from "../src/native-inspection-work
 import { validateLibaomBuildManifest } from "../src/libaom-provenance.js";
 
 const projectDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const releaseManifestPath = process.env.AV1SCOPE_LIBAOM_BUILD_MANIFEST;
-let manifestPath = process.env.AV1SCOPE_LIBAOM_BLOCK_GOLDEN_MANIFEST;
-let executable = process.env.AV1SCOPE_NATIVE_INSPECTION_WORKER;
+const releaseManifestPath = (process.env.OVA_LIBAOM_BUILD_MANIFEST ?? process.env.AV1SCOPE_LIBAOM_BUILD_MANIFEST);
+let manifestPath = (process.env.OVA_LIBAOM_BLOCK_GOLDEN_MANIFEST ?? process.env.AV1SCOPE_LIBAOM_BLOCK_GOLDEN_MANIFEST);
+let executable = (process.env.OVA_NATIVE_INSPECTION_WORKER ?? process.env.AV1SCOPE_NATIVE_INSPECTION_WORKER);
 let releaseBuildId = null;
 if (releaseManifestPath) {
   const resolvedReleaseManifest = path.resolve(releaseManifestPath);
@@ -30,9 +30,9 @@ if (releaseManifestPath) {
   manifestPath ??= path.join(projectDirectory, "test/fixtures/libaom-v3.12.1/manifest.json");
 }
 if (!manifestPath || !executable) {
-  if (process.env.AV1SCOPE_REQUIRE_LIBAOM_PRODUCER === "1") {
+  if ((process.env.OVA_REQUIRE_LIBAOM_PRODUCER ?? process.env.AV1SCOPE_REQUIRE_LIBAOM_PRODUCER) === "1") {
     assert.fail(
-      "Block Golden release gate requires AV1SCOPE_LIBAOM_BLOCK_GOLDEN_MANIFEST and AV1SCOPE_NATIVE_INSPECTION_WORKER",
+      "Block Golden release gate requires OVA_LIBAOM_BLOCK_GOLDEN_MANIFEST and OVA_NATIVE_INSPECTION_WORKER",
     );
   }
   process.stdout.write("libaom Block Golden blocked: manifest/inspection worker not configured\n");
@@ -42,7 +42,7 @@ if (!manifestPath || !executable) {
 const resolvedManifest = path.resolve(manifestPath);
 const root = path.dirname(resolvedManifest);
 const manifest = validateBlockGoldenManifest(JSON.parse(await readFile(resolvedManifest, "utf8")));
-const expectedBuildId = process.env.AV1SCOPE_LIBAOM_EXPECTED_BUILD_ID
+const expectedBuildId = (process.env.OVA_LIBAOM_EXPECTED_BUILD_ID ?? process.env.AV1SCOPE_LIBAOM_EXPECTED_BUILD_ID)
   ?? releaseBuildId ?? manifest.buildId;
 assert.match(expectedBuildId, /^[0-9a-f]{40}$/u, "expected libaom build ID is invalid");
 const insideRoot = (relative) => {

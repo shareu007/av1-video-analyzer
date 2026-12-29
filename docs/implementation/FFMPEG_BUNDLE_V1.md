@@ -1,11 +1,11 @@
 # FFmpeg Release Bundle v1
 
-AV1Scope 的 Linux reference release 固定使用 FFmpeg 7.1.5 commit
+OpenVideoAnalyzer 的 Linux reference release 固定使用 FFmpeg 7.1.5 commit
 `3a0867c2bfda4a4d4309ca1a8cbdc6175e67f587`。构建只接受本地 upstream Git
 checkout、已经验收的 libaom 3.12.1 artifact 和本机 zlib；构建脚本不下载依赖。
 
 ```bash
-AV1SCOPE_FFMPEG_REPOSITORY=/fixed/src/FFmpeg npm run native:build:ffmpeg
+OVA_FFMPEG_REPOSITORY=/fixed/src/FFmpeg npm run native:build:ffmpeg
 npm run check:ffmpeg-release
 ```
 

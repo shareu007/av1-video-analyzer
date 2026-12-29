@@ -1,17 +1,17 @@
-# AV1Scope Windows Desktop (Tauri 2)
+# OpenVideoAnalyzer Windows Desktop (Tauri 2)
 
-基于 **Tauri 2 + WebView2** 的 Windows 桌面壳，托管仓库现有的 AV1Scope Node.js 分析服务与原生 WebGL2 前端，完整保留所有结构解析、帧预览、双码流对比、大文件 Snapshot 查询与块级叠加能力。
+基于 **Tauri 2 + WebView2** 的 Windows 桌面壳，托管仓库现有的 OpenVideoAnalyzer Node.js 分析服务与原生 WebGL2 前端，完整保留所有结构解析、帧预览、双码流对比、大文件 Snapshot 查询与块级叠加能力。
 
 ## 架构特点
 
-- **独立随机本地端口**：启动时在后台拉起 `bin/av1scope-gui.mjs --host 127.0.0.1 --port 0`，解析实际监听地址并校验 `/api/health` 后，主窗口导航至同源回环服务。
+- **独立随机本地端口**：启动时在后台拉起 `bin/open-video-analyzer-gui.mjs --host 127.0.0.1 --port 0`，解析实际监听地址并校验 `/api/health` 后，主窗口导航至同源回环服务。
 - **Windows Job Object 进程树托管**（`src-tauri/src/job_object.rs`）：为 Node.js 后端进程绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`，即使桌面端异常崩溃，Windows 内核也会自动回收 Node、worker threads、FFmpeg 与 Native Worker 进程，不留孤儿进程。
 - **无控制台闪屏**：Rust 侧使用 `CREATE_NO_WINDOW`，Node 侧 FFmpeg/ffprobe 子进程统一启用 `windowsHide: true`。
 - **运行时优先内嵌、缺失回退 PATH**（`src-tauri/src/backend.rs`）：
-  1. `node.exe`：优先 `AV1SCOPE_NODE_BIN` → 安装包内 `resources/runtime/node/node.exe` → 系统 `PATH`
+  1. `node.exe`：优先 `OVA_NODE_BIN` → 安装包内 `resources/runtime/node/node.exe` → 系统 `PATH`
   2. `ffmpeg.exe` / `ffprobe.exe`：优先安装包内 `resources/runtime/ffmpeg/bin/` → 系统 `PATH`
-  3. 可选 C Native Worker：自动探测 `resources/runtime/native/av1scope_ffmpeg_demux_worker.exe` 与 `av1scope_inspection_worker.exe`
-- **原生文件拖拽与可写缓存目录**：`tauri.conf.json` 关闭 Tauri 拖拽拦截以直通 HTML5 拖放区；快照缓存自动写入 `%LOCALAPPDATA%\io.av1scope.desktop\cache\snapshots`，适配只读的 `Program Files` 安装目录。
+  3. 可选 C Native Worker：自动探测 `resources/runtime/native/ova_ffmpeg_demux_worker.exe` 与 `ova_inspection_worker.exe`
+- **原生文件拖拽与可写缓存目录**：`tauri.conf.json` 关闭 Tauri 拖拽拦截以直通 HTML5 拖放区；快照缓存自动写入 `%LOCALAPPDATA%\io.openvideoanalyzer.desktop\cache\snapshots`，适配只读的 `Program Files` 安装目录。
 
 ## 在 Windows 上本地开发
 
@@ -49,8 +49,8 @@ npm run build:win
 ```
 
 产物位于：
-- `desktop/src-tauri/target/release/bundle/nsis/AV1Scope_*_x64-setup.exe`
-- `desktop/src-tauri/target/release/bundle/msi/AV1Scope_*_x64_en-US.msi`
+- `desktop/src-tauri/target/release/bundle/nsis/OpenVideoAnalyzer_*_x64-setup.exe`
+- `desktop/src-tauri/target/release/bundle/msi/OpenVideoAnalyzer_*_x64_en-US.msi`
 
 ## 通过 GitHub Actions 自动构建 Windows 安装包
 

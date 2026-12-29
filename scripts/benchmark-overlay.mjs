@@ -8,8 +8,8 @@ import { writeDerivedSyntaxSnapshot } from "../src/derived-syntax-store.js";
 import { writeReportSnapshot } from "../src/snapshot-store.js";
 import { writeSyntaxOverlaySnapshot } from "../src/syntax-overlay-store.js";
 
-const derivedCount = Number(process.env.AV1SCOPE_OVERLAY_BENCH_DERIVED ?? 100);
-const nodesPerDerived = Number(process.env.AV1SCOPE_OVERLAY_BENCH_NODES ?? 500);
+const derivedCount = Number((process.env.OVA_OVERLAY_BENCH_DERIVED ?? process.env.AV1SCOPE_OVERLAY_BENCH_DERIVED) ?? 100);
+const nodesPerDerived = Number((process.env.OVA_OVERLAY_BENCH_NODES ?? process.env.AV1SCOPE_OVERLAY_BENCH_NODES) ?? 500);
 if (!Number.isSafeInteger(derivedCount) || derivedCount < 1 ||
     !Number.isSafeInteger(nodesPerDerived) || nodesPerDerived < 1) {
   throw new Error("overlay benchmark sizes must be positive safe integers");
@@ -21,7 +21,7 @@ if (derivedCount * nodesPerDerived > 500_000) {
 const unit = Buffer.from([0x7a, 0x18, ...Buffer.alloc(24, 0x55)]);
 const input = Buffer.concat(Array(derivedCount).fill(unit));
 const report = analyzeBuffer(input, { maxObus: derivedCount });
-const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-overlay-benchmark-"));
+const root = await mkdtemp(path.join(os.tmpdir(), "ova-overlay-benchmark-"));
 
 async function measure(operation) {
   globalThis.gc?.();
@@ -70,7 +70,7 @@ try {
       payload,
       inspection: {
         schemaVersion: 1,
-        kind: "av1scope-snapshot-syntax-inspection",
+        kind: "ova-snapshot-syntax-inspection",
         obuId: record.obuId,
         type: record.type,
         payloadRange: record.payloadRange,

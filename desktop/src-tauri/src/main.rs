@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    av1scope_desktop_lib::run();
+    open_video_analyzer_desktop_lib::run();
 }

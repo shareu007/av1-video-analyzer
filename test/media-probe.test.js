@@ -31,7 +31,7 @@ test("media packet probe indexes a real single-frame AV1 fixture", async () => {
 });
 
 test("media packet probe reads a file path without piping the container into memory", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-probe-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-probe-"));
   try {
     const inputPath = path.join(directory, "sample.ivf");
     await writeFile(inputPath, Buffer.from(

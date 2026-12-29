@@ -1,4 +1,4 @@
-# AV1Scope shared structural OBU Golden v1. Tabs are significant.
+# OpenVideoAnalyzer shared structural OBU Golden v1. Tabs are significant.
 # name	hex	start	end	allow_unsized	max_obus	next_obu_id	frame_id	records	diagnostics	final_next_obu_id	limit_reached
 two_valid	12007e2002aabb	0	-	0	-	0	-	0/2/0/2/0/1/1:1/2/0/0/1/-/-/not_applicable;1/15/2/5/2/2/4:1/5/2/2/1/1/0/not_applicable	-	2	0
 header_bits	8b00	0	-	0	-	0	-	0/1/0/2/0/1/1:1/2/0/0/1/-/-/pending	OBU_FORBIDDEN_BIT_SET@0:1@0@error;OBU_RESERVED_BIT_SET@0:1@0@error	1	0

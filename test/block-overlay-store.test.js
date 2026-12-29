@@ -34,7 +34,7 @@ function overlay() {
 }
 
 test("block overlay store writes, reuses, pages and verifies chunked snapshots", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-block-overlay-store-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-block-overlay-store-"));
   try {
     const report = analyzeBuffer(DEMO_IVF, { sourceName: "demo.ivf" });
     const parent = await writeReportSnapshot(report, root);
@@ -91,7 +91,7 @@ test("block overlay store writes, reuses, pages and verifies chunked snapshots",
 });
 
 test("block overlay staging cleanup only removes recognized old transactions", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-block-overlay-cleanup-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-block-overlay-cleanup-"));
   try {
     const overlayRoot = path.join(root, "block-overlays");
     const old = path.join(overlayRoot, ".pending.7.77777777-7777-4777-8777-777777777777.tmp");

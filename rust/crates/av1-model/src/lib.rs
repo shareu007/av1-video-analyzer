@@ -22,9 +22,7 @@ impl ByteRange {
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         match (self.checked_end(), other.checked_end()) {
-            (Some(end), Some(other_end)) => {
-                other.start >= self.start && other_end <= end
-            }
+            (Some(end), Some(other_end)) => other.start >= self.start && other_end <= end,
             _ => false,
         }
     }
@@ -131,6 +129,7 @@ impl ObuType {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ObuHeader {
     pub forbidden_bit: bool,
     pub extension_flag: bool,

@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "av1scope_demux.h"
+#include "ova_demux.h"
 
 typedef struct memory_source {
   uint8_t *bytes;
@@ -77,10 +77,10 @@ static int load_file(const char *path, memory_source *source) {
   return fclose(file) == 0;
 }
 
-static av1scope_call_context_v1 make_call(uint32_t *cancelled) {
-  av1scope_call_context_v1 call = {
+static ova_call_context_v1 make_call(uint32_t *cancelled) {
+  ova_call_context_v1 call = {
     (uint32_t)sizeof(call),
-    AV1SCOPE_ABI_VERSION_V1,
+    OVA_ABI_VERSION_V1,
     UINT64_C(0),
     cancellation,
     cancelled
@@ -88,10 +88,10 @@ static av1scope_call_context_v1 make_call(uint32_t *cancelled) {
   return call;
 }
 
-static av1scope_demux_source_v1 make_source(memory_source *memory) {
-  av1scope_demux_source_v1 source = {
+static ova_demux_source_v1 make_source(memory_source *memory) {
+  ova_demux_source_v1 source = {
     (uint32_t)sizeof(source),
-    AV1SCOPE_ABI_VERSION_V1,
+    OVA_ABI_VERSION_V1,
     memory->length,
     memory_read_at,
     memory
@@ -99,10 +99,10 @@ static av1scope_demux_source_v1 make_source(memory_source *memory) {
   return source;
 }
 
-static av1scope_demux_options_v1 make_options(uint64_t maximum_sample_bytes) {
-  av1scope_demux_options_v1 options = {
+static ova_demux_options_v1 make_options(uint64_t maximum_sample_bytes) {
+  ova_demux_options_v1 options = {
     (uint32_t)sizeof(options),
-    AV1SCOPE_ABI_VERSION_V1,
+    OVA_ABI_VERSION_V1,
     INT32_C(-1),
     UINT32_C(0),
     UINT64_C(16) * UINT64_C(1024) * UINT64_C(1024),
@@ -111,8 +111,8 @@ static av1scope_demux_options_v1 make_options(uint64_t maximum_sample_bytes) {
   return options;
 }
 
-static av1scope_diagnostic_v1 make_diagnostic(void) {
-  av1scope_diagnostic_v1 diagnostic = {
+static ova_diagnostic_v1 make_diagnostic(void) {
+  ova_diagnostic_v1 diagnostic = {
     (uint32_t)sizeof(diagnostic),
     UINT32_C(0),
     NULL,
@@ -124,8 +124,8 @@ static av1scope_diagnostic_v1 make_diagnostic(void) {
 
 static int fail_status(
   const char *operation,
-  av1scope_status_v1 status,
-  const av1scope_diagnostic_v1 *diagnostic
+  ova_status_v1 status,
+  const ova_diagnostic_v1 *diagnostic
 ) {
   (void)fprintf(
     stderr,
@@ -140,30 +140,30 @@ static int fail_status(
   return 1;
 }
 
-static int fuzz_failure_status(av1scope_status_v1 status) {
-  return status == AV1SCOPE_STATUS_UNSUPPORTED_V1
-    || status == AV1SCOPE_STATUS_MALFORMED_INPUT_V1
-    || status == AV1SCOPE_STATUS_RESOURCE_LIMIT_V1
-    || status == AV1SCOPE_STATUS_ADAPTER_ERROR_V1;
+static int fuzz_failure_status(ova_status_v1 status) {
+  return status == OVA_STATUS_UNSUPPORTED_V1
+    || status == OVA_STATUS_MALFORMED_INPUT_V1
+    || status == OVA_STATUS_RESOURCE_LIMIT_V1
+    || status == OVA_STATUS_ADAPTER_ERROR_V1;
 }
 
 static int fuzz_smoke(
-  av1scope_status_v1 open_status,
-  av1scope_demux *demux,
+  ova_status_v1 open_status,
+  ova_demux *demux,
   uint64_t source_bytes,
-  av1scope_call_context_v1 *call,
-  av1scope_diagnostic_v1 *diagnostic
+  ova_call_context_v1 *call,
+  ova_diagnostic_v1 *diagnostic
 ) {
-  av1scope_stream_info_v1 stream = {
+  ova_stream_info_v1 stream = {
     (uint32_t)sizeof(stream),
-    AV1SCOPE_ABI_VERSION_V1,
+    OVA_ABI_VERSION_V1,
     INT32_C(0), UINT32_C(0), UINT32_C(0), UINT32_C(0),
     INT32_C(0), INT32_C(0), UINT64_C(0)
   };
   uint64_t expected_sample_id = UINT64_C(0);
-  av1scope_status_v1 status;
-  if (open_status != AV1SCOPE_STATUS_OK_V1) {
-    av1scope_demux_close_v1(demux);
+  ova_status_v1 status;
+  if (open_status != OVA_STATUS_OK_V1) {
+    ova_demux_close_v1(demux);
     return demux == NULL && fuzz_failure_status(open_status)
       ? 0
       : fail_status("fuzz_open", open_status, diagnostic);
@@ -171,49 +171,49 @@ static int fuzz_smoke(
   if (demux == NULL) {
     return fail_status("fuzz_open_handle", open_status, diagnostic);
   }
-  status = av1scope_demux_stream_info_v1(demux, &stream, diagnostic);
-  if (status != AV1SCOPE_STATUS_OK_V1) {
-    av1scope_demux_close_v1(demux);
+  status = ova_demux_stream_info_v1(demux, &stream, diagnostic);
+  if (status != OVA_STATUS_OK_V1) {
+    ova_demux_close_v1(demux);
     return fail_status("fuzz_stream_info", status, diagnostic);
   }
   while (expected_sample_id < UINT64_C(4096)) {
-    av1scope_sample_v1 sample = {
+    ova_sample_v1 sample = {
       (uint32_t)sizeof(sample),
-      AV1SCOPE_ABI_VERSION_V1,
+      OVA_ABI_VERSION_V1,
       UINT64_C(0), INT32_C(0), UINT32_C(0),
       INT64_C(0), INT64_C(0), INT64_C(0),
       {UINT64_C(0), UINT64_C(0)}
     };
-    status = av1scope_demux_next_sample_v1(demux, call, &sample, diagnostic);
-    if (status == AV1SCOPE_STATUS_END_V1 || fuzz_failure_status(status)) {
-      av1scope_demux_close_v1(demux);
+    status = ova_demux_next_sample_v1(demux, call, &sample, diagnostic);
+    if (status == OVA_STATUS_END_V1 || fuzz_failure_status(status)) {
+      ova_demux_close_v1(demux);
       return 0;
     }
-    if (status != AV1SCOPE_STATUS_OK_V1
+    if (status != OVA_STATUS_OK_V1
         || sample.sample_id != expected_sample_id
         || sample.track_id != stream.track_id
         || (sample.flags & ~UINT32_C(7)) != UINT32_C(0)
         || sample.source_range.start > source_bytes
         || sample.source_range.length > source_bytes - sample.source_range.start) {
-      av1scope_demux_close_v1(demux);
+      ova_demux_close_v1(demux);
       return fail_status("fuzz_sample", status, diagnostic);
     }
     expected_sample_id += UINT64_C(1);
   }
-  av1scope_demux_close_v1(demux);
+  ova_demux_close_v1(demux);
   return 0;
 }
 
 int main(int argument_count, char **arguments) {
   memory_source memory = {NULL, UINT64_C(0)};
   uint32_t cancelled = UINT32_C(0);
-  av1scope_call_context_v1 call = make_call(&cancelled);
-  av1scope_demux_source_v1 source;
-  av1scope_demux_options_v1 options;
-  av1scope_diagnostic_v1 diagnostic = make_diagnostic();
-  av1scope_adapter_info_v1 adapter_info = {
+  ova_call_context_v1 call = make_call(&cancelled);
+  ova_demux_source_v1 source;
+  ova_demux_options_v1 options;
+  ova_diagnostic_v1 diagnostic = make_diagnostic();
+  ova_adapter_info_v1 adapter_info = {
     (uint32_t)sizeof(adapter_info),
-    AV1SCOPE_ABI_VERSION_V1,
+    OVA_ABI_VERSION_V1,
     NULL,
     UINT32_C(0),
     UINT32_C(0),
@@ -221,10 +221,10 @@ int main(int argument_count, char **arguments) {
     UINT32_C(0),
     UINT32_C(0)
   };
-  av1scope_demux *demux = NULL;
-  av1scope_stream_info_v1 stream = {
+  ova_demux *demux = NULL;
+  ova_stream_info_v1 stream = {
     (uint32_t)sizeof(stream),
-    AV1SCOPE_ABI_VERSION_V1,
+    OVA_ABI_VERSION_V1,
     INT32_C(0),
     UINT32_C(0),
     UINT32_C(0),
@@ -233,7 +233,7 @@ int main(int argument_count, char **arguments) {
     INT32_C(0),
     UINT64_C(0)
   };
-  av1scope_status_v1 status;
+  ova_status_v1 status;
   const char *input_path;
   int expected_open_status = -1;
   int fuzz_mode = 0;
@@ -260,7 +260,7 @@ int main(int argument_count, char **arguments) {
     errno = 0;
     value = strtoull(arguments[2], &end, 10);
     if (errno != 0 || end == arguments[2] || *end != '\0'
-        || value < UINT64_C(32) || value > AV1SCOPE_MAX_PROBE_BYTES_V1) {
+        || value < UINT64_C(32) || value > OVA_MAX_PROBE_BYTES_V1) {
       (void)fprintf(stderr, "invalid probe budget\n");
       return 2;
     }
@@ -279,13 +279,13 @@ int main(int argument_count, char **arguments) {
     return 2;
   }
   source = make_source(&memory);
-  options = make_options(AV1SCOPE_MAX_SAMPLE_BYTES_V1);
+  options = make_options(OVA_MAX_SAMPLE_BYTES_V1);
   if (expected_probe_budget != UINT64_C(0)) {
     options.maximum_probe_bytes = expected_probe_budget;
   }
 
-  status = av1scope_demux_adapter_info_v1(&adapter_info);
-  if (status != AV1SCOPE_STATUS_OK_V1) {
+  status = ova_demux_adapter_info_v1(&adapter_info);
+  if (status != OVA_STATUS_OK_V1) {
     free(memory.bytes);
     return fail_status("adapter_info", status, &diagnostic);
   }
@@ -298,31 +298,31 @@ int main(int argument_count, char **arguments) {
   );
 
   cancelled = UINT32_C(1);
-  status = av1scope_demux_open_v1(&source, &options, &call, &demux, &diagnostic);
-  if (status != AV1SCOPE_STATUS_CANCELLED_V1 || demux != NULL) {
+  status = ova_demux_open_v1(&source, &options, &call, &demux, &diagnostic);
+  if (status != OVA_STATUS_CANCELLED_V1 || demux != NULL) {
     free(memory.bytes);
     return fail_status("cancelled_open", status, &diagnostic);
   }
   cancelled = UINT32_C(0);
   call.deadline_unix_ms = UINT64_C(1);
-  status = av1scope_demux_open_v1(&source, &options, &call, &demux, &diagnostic);
-  if (status != AV1SCOPE_STATUS_CANCELLED_V1 || demux != NULL) {
+  status = ova_demux_open_v1(&source, &options, &call, &demux, &diagnostic);
+  if (status != OVA_STATUS_CANCELLED_V1 || demux != NULL) {
     free(memory.bytes);
     return fail_status("expired_open", status, &diagnostic);
   }
   call.deadline_unix_ms = UINT64_C(0);
-  status = av1scope_demux_open_v1(&source, &options, &call, &demux, &diagnostic);
+  status = ova_demux_open_v1(&source, &options, &call, &demux, &diagnostic);
   if (expected_open_status >= 0) {
-    av1scope_demux_close_v1(demux);
+    ova_demux_close_v1(demux);
     free(memory.bytes);
-    return status == (av1scope_status_v1)expected_open_status
+    return status == (ova_status_v1)expected_open_status
       ? 0
       : fail_status("expected_open_status", status, &diagnostic);
   }
   if (expected_probe_budget != UINT64_C(0)) {
-    av1scope_demux_close_v1(demux);
+    ova_demux_close_v1(demux);
     free(memory.bytes);
-    return status == AV1SCOPE_STATUS_RESOURCE_LIMIT_V1 && demux == NULL
+    return status == OVA_STATUS_RESOURCE_LIMIT_V1 && demux == NULL
       ? 0
       : fail_status("expected_probe_budget", status, &diagnostic);
   }
@@ -337,13 +337,13 @@ int main(int argument_count, char **arguments) {
     free(memory.bytes);
     return fuzz_result;
   }
-  if (status != AV1SCOPE_STATUS_OK_V1 || demux == NULL) {
+  if (status != OVA_STATUS_OK_V1 || demux == NULL) {
     free(memory.bytes);
     return fail_status("open", status, &diagnostic);
   }
-  status = av1scope_demux_stream_info_v1(demux, &stream, &diagnostic);
-  if (status != AV1SCOPE_STATUS_OK_V1) {
-    av1scope_demux_close_v1(demux);
+  status = ova_demux_stream_info_v1(demux, &stream, &diagnostic);
+  if (status != OVA_STATUS_OK_V1) {
+    ova_demux_close_v1(demux);
     free(memory.bytes);
     return fail_status("stream_info", status, &diagnostic);
   }
@@ -359,30 +359,30 @@ int main(int argument_count, char **arguments) {
   );
   cancelled = UINT32_C(1);
   {
-    av1scope_sample_v1 cancelled_sample = {
+    ova_sample_v1 cancelled_sample = {
       (uint32_t)sizeof(cancelled_sample),
-      AV1SCOPE_ABI_VERSION_V1,
+      OVA_ABI_VERSION_V1,
       UINT64_C(0), INT32_C(0), UINT32_C(0),
       INT64_C(0), INT64_C(0), INT64_C(0),
       {UINT64_C(0), UINT64_C(0)}
     };
-    status = av1scope_demux_next_sample_v1(
+    status = ova_demux_next_sample_v1(
       demux,
       &call,
       &cancelled_sample,
       &diagnostic
     );
   }
-  if (status != AV1SCOPE_STATUS_CANCELLED_V1) {
-    av1scope_demux_close_v1(demux);
+  if (status != OVA_STATUS_CANCELLED_V1) {
+    ova_demux_close_v1(demux);
     free(memory.bytes);
     return fail_status("cancelled_next", status, &diagnostic);
   }
   cancelled = UINT32_C(0);
   for (;;) {
-    av1scope_sample_v1 sample = {
+    ova_sample_v1 sample = {
       (uint32_t)sizeof(sample),
-      AV1SCOPE_ABI_VERSION_V1,
+      OVA_ABI_VERSION_V1,
       UINT64_C(0),
       INT32_C(0),
       UINT32_C(0),
@@ -391,12 +391,12 @@ int main(int argument_count, char **arguments) {
       INT64_C(0),
       {UINT64_C(0), UINT64_C(0)}
     };
-    status = av1scope_demux_next_sample_v1(demux, &call, &sample, &diagnostic);
-    if (status == AV1SCOPE_STATUS_END_V1) {
+    status = ova_demux_next_sample_v1(demux, &call, &sample, &diagnostic);
+    if (status == OVA_STATUS_END_V1) {
       break;
     }
-    if (status != AV1SCOPE_STATUS_OK_V1) {
-      av1scope_demux_close_v1(demux);
+    if (status != OVA_STATUS_OK_V1) {
+      ova_demux_close_v1(demux);
       free(memory.bytes);
       return fail_status("next_sample", status, &diagnostic);
     }
@@ -413,46 +413,46 @@ int main(int argument_count, char **arguments) {
       sample.source_range.length
     );
   }
-  av1scope_demux_close_v1(demux);
+  ova_demux_close_v1(demux);
 
-  options = make_options(AV1SCOPE_MAX_SAMPLE_BYTES_V1);
+  options = make_options(OVA_MAX_SAMPLE_BYTES_V1);
   options.requested_track_id = INT32_C(999);
   demux = NULL;
-  status = av1scope_demux_open_v1(&source, &options, &call, &demux, &diagnostic);
-  if (status != AV1SCOPE_STATUS_UNSUPPORTED_V1 || demux != NULL) {
+  status = ova_demux_open_v1(&source, &options, &call, &demux, &diagnostic);
+  if (status != OVA_STATUS_UNSUPPORTED_V1 || demux != NULL) {
     free(memory.bytes);
     return fail_status("missing_track", status, &diagnostic);
   }
 
-  options = make_options(AV1SCOPE_MAX_SAMPLE_BYTES_V1);
+  options = make_options(OVA_MAX_SAMPLE_BYTES_V1);
   options.maximum_probe_bytes = UINT64_C(31);
   demux = NULL;
-  status = av1scope_demux_open_v1(&source, &options, &call, &demux, &diagnostic);
-  if (status != AV1SCOPE_STATUS_RESOURCE_LIMIT_V1 || demux != NULL) {
+  status = ova_demux_open_v1(&source, &options, &call, &demux, &diagnostic);
+  if (status != OVA_STATUS_RESOURCE_LIMIT_V1 || demux != NULL) {
     free(memory.bytes);
     return fail_status("probe_budget", status, &diagnostic);
   }
 
   options = make_options(UINT64_C(1));
   demux = NULL;
-  status = av1scope_demux_open_v1(&source, &options, &call, &demux, &diagnostic);
-  if (status != AV1SCOPE_STATUS_OK_V1 || demux == NULL) {
+  status = ova_demux_open_v1(&source, &options, &call, &demux, &diagnostic);
+  if (status != OVA_STATUS_OK_V1 || demux == NULL) {
     free(memory.bytes);
     return fail_status("budget_open", status, &diagnostic);
   }
   {
-    av1scope_sample_v1 sample = {
+    ova_sample_v1 sample = {
       (uint32_t)sizeof(sample),
-      AV1SCOPE_ABI_VERSION_V1,
+      OVA_ABI_VERSION_V1,
       UINT64_C(0), INT32_C(0), UINT32_C(0),
       INT64_C(0), INT64_C(0), INT64_C(0),
       {UINT64_C(0), UINT64_C(0)}
     };
-    status = av1scope_demux_next_sample_v1(demux, &call, &sample, &diagnostic);
+    status = ova_demux_next_sample_v1(demux, &call, &sample, &diagnostic);
   }
-  av1scope_demux_close_v1(demux);
+  ova_demux_close_v1(demux);
   free(memory.bytes);
-  if (status != AV1SCOPE_STATUS_RESOURCE_LIMIT_V1) {
+  if (status != OVA_STATUS_RESOURCE_LIMIT_V1) {
     return fail_status("sample_budget", status, &diagnostic);
   }
   return 0;

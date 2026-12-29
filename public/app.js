@@ -1084,7 +1084,7 @@ async function analyzeFile(file) {
   }
   if (/\.(?:mp4|webm)$/i.test(file.name) &&
       state.health?.capabilities?.containerAnalysis === false) {
-    showToast("MP4/WebM analysis requires ffprobe or Native Demux Worker；Run npm run --silent gui:check");
+    showToast("MP4/WebM analysis requires ffprobe or Native Demux Worker; run npm run --silent gui:check");
     return;
   }
   abortOperations();
@@ -1114,8 +1114,8 @@ async function analyzeFile(file) {
       throw apiError(response, failure);
     }
     const report = await response.json();
-    const snapshotId = response.headers.get("x-av1scope-snapshot-id");
-    const blockOverlaySnapshotId = response.headers.get("x-av1scope-block-overlay-id");
+    const snapshotId = response.headers.get("x-ova-snapshot-id");
+    const blockOverlaySnapshotId = response.headers.get("x-ova-block-overlay-id");
     if (state.controllers.get("analysis") !== controller) return;
     state.file = file;
     state.bytes = new Uint8Array(bytes);
@@ -1279,6 +1279,8 @@ function updateFrameNavigation() {
   elements.previousFrame.disabled = index <= 0;
   elements.nextFrame.disabled = index < 0 || index >= frames.length - 1;
   elements.frameJumpInput.disabled = frames.length === 0;
+  const frameJumpSubmit = elements.frameJumpForm?.querySelector?.('button[type="submit"]');
+  if (frameJumpSubmit) frameJumpSubmit.disabled = frames.length === 0;
   elements.frameJumpInput.max = String(Math.max(0, frames.length - 1));
   elements.frameJumpInput.value = index < 0 ? "" : String(index);
   elements.framePosition.textContent = index < 0
@@ -2043,7 +2045,7 @@ function renderOverview(obu) {
       : state.frameChartMetric === "duration"
         ? formatDuration(point.durationSeconds)
         : formatBytes(point.sizeBytes);
-    return `<button type="button" data-overview-frame="${point.frameId}" class="chart-bar ${point.keyframe ? "keyframe" : ""} ${point.frameId === state.selectedFrameId ? "active" : ""}" data-css-bar-px="${barPx}px" data-css-height="${height.toFixed(1)}%" title="Packet F${point.frameId} · ${point.frameType ?? "UNKNOWN"} · ${valueLabel} · GOP ${point.gopIndex ?? "—"}"><span class="chart-bar-track"><i></i></span><span>${point.frameId}</span></button>`;
+    return `<button type="button" data-overview-frame="${point.frameId}" class="chart-bar ${point.keyframe ? "keyframe" : ""} ${point.frameId === state.selectedFrameId ? "active" : ""}" data-css-bar-px="${barPx}px" data-css-height="${height.toFixed(1)}%" title="${escapeHtml(`Packet F${point.frameId} · ${point.frameType ?? "UNKNOWN"} · ${valueLabel} · GOP ${point.gopIndex ?? "—"}`)}"><span class="chart-bar-track"><i></i></span><span>${point.frameId}</span></button>`;
   }).join("")}</div></div></section>` : "";
   const demux = state.report.provenance?.demux;
   const demuxImplementation = typeof demux === "string"
@@ -2085,7 +2087,7 @@ async function fingerprintBrowserFile(file) {
   const sampleBytes = 64 * 1024;
   const firstLength = Math.min(sampleBytes, file.size);
   const lastStart = Math.max(firstLength, file.size - sampleBytes);
-  const prefix = new TextEncoder().encode(`av1scope-source-v1\0${file.size}\0`);
+  const prefix = new TextEncoder().encode(`ova-source-v1\0${file.size}\0`);
   const first = new Uint8Array(await file.slice(0, firstLength).arrayBuffer());
   const last = new Uint8Array(await file.slice(lastStart).arrayBuffer());
   const input = new Uint8Array(prefix.length + first.length + last.length);
@@ -2112,7 +2114,7 @@ function inspectSnapshotRecord(record, collection) {
     : `<section class="property-group"><h4>On-demand syntax</h4><div class="preview-error">First use the Snapshot Store card to attach the verified source file</div></section>`;
   const frameInspection = collection !== "frames" ? ""
     : !state.health?.blockInspection?.enabled
-      ? `<section class="property-group"><h4>Block inspection</h4><div class="preview-error">Missing Native Inspection Worker；build the pinned libaom producer or configure an explicit path</div></section>`
+      ? `<section class="property-group"><h4>Block inspection</h4><div class="preview-error">Missing Native Inspection Worker; build the pinned libaom producer or configure an explicit path</div></section>`
       : !state.snapshotSourceFile
         ? `<section class="property-group"><h4>Block inspection</h4><div class="preview-error">Attach the verified source file first</div></section>`
         : `<section class="property-group" id="snapshot-frame-inspection"><h4>Block inspection</h4><p>Decode from the nearest random-access frame to Frame ${record.frameId}, Results are saved to a paged Block Overlay Snapshot. </p><button type="button" class="secondary-button" data-inspect-snapshot-frame="${record.frameId}">Inspect Frame ${record.frameId}</button></section>`;
@@ -2166,7 +2168,7 @@ async function inspectSnapshotFrame(record) {
       method: "POST",
       headers: {
         "content-type": "application/octet-stream",
-        ...(fingerprint ? { "x-av1scope-source-fingerprint": fingerprint } : {}),
+        ...(fingerprint ? { "x-ova-source-fingerprint": fingerprint } : {}),
       },
       body: new Blob(slices, { type: "application/octet-stream" }),
       signal: controller.signal,
@@ -2334,7 +2336,7 @@ async function exportDerivedSyntax(derivedSnapshotId) {
     }
     downloadBlob(
       new Blob([await response.text()], { type: "application/json" }),
-      `av1scope-derived-syntax-${derivedSnapshotId.slice(0, 12)}.json`,
+      `ova-derived-syntax-${derivedSnapshotId.slice(0, 12)}.json`,
     );
   } catch (error) {
     if (error.name !== "AbortError") showToast(`Derived syntax export failed: ${error.message}`);
@@ -2509,7 +2511,7 @@ async function exportSyntaxOverlay(overlaySnapshotId) {
     }
     downloadBlob(
       new Blob([await response.text()], { type: "application/json" }),
-      `av1scope-syntax-overlay-${overlaySnapshotId.slice(0, 12)}.json`,
+      `ova-syntax-overlay-${overlaySnapshotId.slice(0, 12)}.json`,
     );
   } catch (error) {
     if (error.name !== "AbortError") showToast(`Syntax Overlay export failed: ${error.message}`);
@@ -2747,7 +2749,7 @@ async function renderHeaderTrace() {
       const { comparable, match, nativeValue } = compareTraceEntry(nativeFields, entry);
       if (match) matches += 1;
       if (comparable && !match) mismatches += 1;
-      const comparison = comparable ? `<span class="trace-compare ${match ? "match" : "mismatch"}" title="AV1Scope=${nativeValue}">${match ? "✓" : `≠ ${nativeValue}`}</span>` : "";
+      const comparison = comparable ? `<span class="trace-compare ${match ? "match" : "mismatch"}" title="OpenVideoAnalyzer=${nativeValue}">${match ? "✓" : `≠ ${nativeValue}`}</span>` : "";
       return `<div class="trace-row"><span>${entry.frameIndex === null ? "extra" : `F${entry.frameIndex}`}</span><b>${escapeHtml(entry.section)}</b><code>${escapeHtml(entry.name)}</code><em>bit ${entry.bitOffset}</em><output>${entry.value}</output>${comparison}</div>`;
     }).join("");
     elements.viewportContent.innerHTML = `<div class="trace-view"><div class="trace-provenance">Supplementary comparison · ffmpeg trace_headers · bit offset uses OBU relative offsets, not absolute file offsets</div><div class="trace-summary"><span>Comparable parser fields <b>${matches + mismatches}</b></span><span class="match">Matched <b>${matches}</b></span><span class="${mismatches ? "mismatch" : "match"}">Mismatched <b>${mismatches}</b></span></div>${rows || `<div class="preview-error">No fields for this frame: trace fields</div>`}</div>`;
@@ -2795,7 +2797,7 @@ function comparisonEnvelope(reference, candidate) {
 
 async function renderComparison() {
   if (!state.comparison) {
-    elements.viewportContent.innerHTML = `<div class="hero-empty"><span class="empty-icon">⇄</span><h1>Load a comparison stream</h1><p>Align by Frame ID  to compare decoded luma using MAE、PSNR、SSIM and the absolute difference distribution.</p><button class="secondary-button" id="inline-compare-button" type="button">Choose comparison stream</button></div>`;
+    elements.viewportContent.innerHTML = `<div class="hero-empty"><span class="empty-icon">⇄</span><h1>Load a comparison stream</h1><p>Align by Frame ID to compare decoded luma using MAE, PSNR, SSIM, and the absolute difference distribution.</p><button class="secondary-button" id="inline-compare-button" type="button">Choose comparison stream</button></div>`;
     elements.viewportContent.querySelector("#inline-compare-button").addEventListener("click", () => elements.compareInput.click());
     return;
   }
@@ -3998,7 +4000,9 @@ function renderInspector(obu, node, block = null) {
 
 function renderDiagnostics() {
   const diagnostics = state.report.diagnostics;
-  elements.diagnosticsStats.innerHTML = `<span class="stat good"><b>${state.report.summary.errorCount}</b> errors</span><span class="stat neutral"><b>${state.report.summary.warningCount}</b> warnings</span>`;
+  const errorCount = state.report.summary.errorCount;
+  const warningCount = state.report.summary.warningCount;
+  elements.diagnosticsStats.innerHTML = `<span class="stat${errorCount > 0 ? " has-errors" : ""}"><b>${errorCount}</b> errors</span><span class="stat${warningCount > 0 ? " has-warnings" : ""}"><b>${warningCount}</b> warnings</span>`;
   if (diagnostics.length === 0) {
     elements.diagnosticsList.innerHTML = `<div class="diagnostic-ok"><span>✓</span> Indexing complete. No issues found.</div>`;
     return;
@@ -4090,19 +4094,32 @@ elements.structureFilter.addEventListener("input", () => {
   state.filter = elements.structureFilter.value.trim();
   if (state.report) renderStructure();
 });
-function applyTheme(isLight) {
+function applyTheme(isLight, { persist = true } = {}) {
   document.documentElement.classList.toggle("light", isLight);
   const meta = document.querySelector?.('meta[name="color-scheme"]');
   if (meta) meta.setAttribute("content", isLight ? "light" : "dark");
-  try {
-    globalThis.localStorage?.setItem("av1scope-theme", isLight ? "light" : "dark");
-  } catch {
-    // Ignore storage unavailability in restricted contexts.
+  if (elements.themeButton) {
+    elements.themeButton.textContent = isLight ? "☾" : "☀";
+    elements.themeButton.title = isLight ? "Switch to dark theme" : "Switch to light theme";
+    elements.themeButton.setAttribute?.("aria-pressed", String(isLight));
+  }
+  if (persist) {
+    try {
+      globalThis.localStorage?.setItem("ova-theme", isLight ? "light" : "dark");
+    } catch {
+      // Ignore storage unavailability in restricted contexts.
+    }
   }
 }
 try {
-  if (globalThis.localStorage?.getItem("av1scope-theme") === "light") {
-    applyTheme(true);
+  const savedTheme = globalThis.localStorage?.getItem("ova-theme")
+    ?? globalThis.localStorage?.getItem("av1scope-theme");
+  if (savedTheme === "light") {
+    applyTheme(true, { persist: false });
+  } else if (savedTheme === "dark") {
+    applyTheme(false, { persist: false });
+  } else if (globalThis.matchMedia?.("(prefers-color-scheme: light)")?.matches) {
+    applyTheme(true, { persist: false });
   }
 } catch {
   // Ignore storage unavailability.
@@ -4114,7 +4131,7 @@ elements.exportButton.addEventListener("click", () => {
   if (!state.report) return;
   const blob = new Blob([`${JSON.stringify(state.report, null, 2)}\n`], { type: "application/json" });
   const stem = state.file?.name?.replace(/\.[^.]+$/, "") || "analysis";
-  downloadBlob(blob, `${stem}.av1scope.json`);
+  downloadBlob(blob, `${stem}.ova.json`);
   showToast("Analysis report exported");
 });
 elements.csvButton.addEventListener("click", () => {
@@ -4209,7 +4226,11 @@ elements.overviewTab.addEventListener("click", () => switchView("overview"));
 elements.frameTableTab.addEventListener("click", () => switchView("frame-table"));
 elements.traceTab.addEventListener("click", () => switchView("trace"));
 elements.compareTab.addEventListener("click", () => switchView("compare"));
-bindRovingNavigation(document, '[role="tab"]', "horizontal");
+const viewportTablist = document.querySelector?.(".segmented") ?? document;
+bindRovingNavigation(viewportTablist, '[role="tab"]', "horizontal");
+for (const closeButton of document.querySelectorAll?.("[data-close-dialog]") ?? []) {
+  closeButton.addEventListener("click", () => closeButton.closest?.("dialog")?.close("cancel"));
+}
 elements.compareButton.addEventListener("click", () => elements.compareInput.click());
 elements.cacheGcButton.addEventListener("click", () => {
   abortOperations("cache-gc");
@@ -4358,20 +4379,45 @@ document.addEventListener("keydown", (event) => {
     cancelBusyAnalysis();
     return;
   }
+  if (event.key === "Escape") {
+    for (const menu of document.querySelectorAll?.("details.action-menu[open]") ?? []) {
+      menu.open = false;
+    }
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
     event.preventDefault();
     openPicker();
     return;
   }
-  if (event.key === "/" && !editing && !document.querySelector("dialog[open]")) {
+  if (editing || event.ctrlKey || event.metaKey || event.altKey || document.querySelector?.("dialog[open]")) {
+    return;
+  }
+  if (event.key === "/") {
     event.preventDefault();
     elements.structureFilter.focus();
     elements.structureFilter.select();
+    return;
+  }
+  if (event.key === "[") {
+    event.preventDefault();
+    moveFrame(-1);
+    return;
+  }
+  if (event.key === "]") {
+    event.preventDefault();
+    moveFrame(1);
+    return;
+  }
+  const viewByDigit = { "1": "hex", "2": "frame", "3": "overview", "4": "frame-table", "5": "trace", "6": "compare" };
+  if (viewByDigit[event.key]) {
+    event.preventDefault();
+    switchView(viewByDigit[event.key]);
   }
 });
 
 void loadServiceHealth();
-window.__AV1SCOPE__ = {
+window.__OVA__ = {
   state,
   analyzeFile,
   indexLargeFile,

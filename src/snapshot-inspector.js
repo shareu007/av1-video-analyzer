@@ -150,7 +150,7 @@ export function inspectSnapshotObuPayload(
   }
   return {
     schemaVersion: 1,
-    kind: "av1scope-snapshot-syntax-inspection",
+    kind: "ova-snapshot-syntax-inspection",
     obuId: record.obuId,
     type: record.type,
     payloadRange: record.payloadRange,

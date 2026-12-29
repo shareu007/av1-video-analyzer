@@ -61,7 +61,7 @@ export function buildFrameTableRows(frames, frameStatistics = null, diagnostics 
       durationSource: point?.durationSource ?? null,
       sizeBytes: frame.declaredSize ?? point?.sizeBytes ?? null,
       bitrateBitsPerSecond: point?.bitrateBitsPerSecond ?? null,
-      keyframe: point?.keyframe ?? ["KEY", "KEY_FRAME", "INTRA_ONLY"].includes(summary.frameTypeName),
+      keyframe: point?.keyframe ?? ["KEY", "KEY_FRAME", "INTRA_ONLY", "INTRA_ONLY_FRAME", "SWITCH", "SWITCH_FRAME"].includes(summary.frameTypeName),
       gopIndex: point?.gopIndex ?? null,
       gopFrameIndex: point?.gopFrameIndex ?? null,
       qindex: summary.baseQIdx ?? null,

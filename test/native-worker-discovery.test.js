@@ -19,7 +19,7 @@ async function executable(target) {
 }
 
 test("inspection discovery prefers pinned producers to the legacy development worker", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-inspection-priority-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-inspection-priority-"));
   try {
     const candidates = defaultNativeWorkerCandidates("inspection", { projectDirectory: root });
     const pinned = candidates[0];
@@ -39,21 +39,21 @@ test("inspection discovery prefers pinned producers to the legacy development wo
 });
 
 test("native worker discovery uses argument, environment, then bundled priority", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-worker-discovery-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-worker-discovery-"));
   try {
     const argument = await executable(path.join(root, "argument"));
     const environment = await executable(path.join(root, "environment"));
     const bundled = await executable(path.join(root, "bundled"));
     const explicitResult = await discoverNativeWorker("demux", {
       explicitPath: argument,
-      environment: { AV1SCOPE_NATIVE_DEMUX_WORKER: environment },
+      environment: { OVA_NATIVE_DEMUX_WORKER: environment },
       candidatePaths: [bundled],
     });
     assert.equal(explicitResult.path, argument);
     assert.equal(explicitResult.source, "argument");
 
     const environmentResult = await discoverNativeWorker("demux", {
-      environment: { AV1SCOPE_NATIVE_DEMUX_WORKER: environment },
+      environment: { OVA_NATIVE_DEMUX_WORKER: environment },
       candidatePaths: [bundled],
     });
     assert.equal(environmentResult.path, environment);
@@ -80,7 +80,7 @@ test("native worker discovery preserves invalid explicit configuration for prefl
 test("native worker discovery can be disabled and does not search PATH", async () => {
   const result = await discoverNativeWorker("demux", {
     disabled: true,
-    environment: { PATH: "/untrusted", AV1SCOPE_NATIVE_DEMUX_WORKER: "/also-ignored" },
+    environment: { PATH: "/untrusted", OVA_NATIVE_DEMUX_WORKER: "/also-ignored" },
     candidatePaths: ["/ignored"],
   });
   assert.deepEqual(result, {
@@ -90,7 +90,7 @@ test("native worker discovery can be disabled and does not search PATH", async (
 });
 
 test("GUI resolver discovers both workers independently", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-worker-resolver-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-worker-resolver-"));
   try {
     const demux = await executable(path.join(root, "demux"));
     const inspection = await executable(path.join(root, "inspection"));
@@ -110,7 +110,7 @@ test("GUI resolver discovers both workers independently", async () => {
 });
 
 test("FFmpeg bundle discovery verifies configured manifests before exposing artifacts", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-ffmpeg-discovery-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-ffmpeg-discovery-"));
   try {
     const manifest = path.join(root, "ffmpeg-build-manifest.json");
     await writeFile(manifest, "{}\n");
@@ -120,7 +120,7 @@ test("FFmpeg bundle discovery verifies configured manifests before exposing arti
       demuxWorker: path.join(root, "bin", "worker"),
     };
     const found = await discoverFfmpegBundle({
-      environment: { AV1SCOPE_FFMPEG_BUILD_MANIFEST: manifest },
+      environment: { OVA_FFMPEG_BUILD_MANIFEST: manifest },
       candidatePaths: [],
       verifyBundle: async ({ manifestPath }) => ({
         buildId: "1".repeat(40),
@@ -151,8 +151,8 @@ test("default candidates cover single- and multi-config CMake layouts", () => {
     projectDirectory: "/project", platform: "win32",
   });
   assert.deepEqual(candidates.slice(0, 2), [
-    path.join("/project", "build", "native", "av1scope_ffmpeg_demux_worker.exe"),
-    path.join("/project", "build", "native", "Release", "av1scope_ffmpeg_demux_worker.exe"),
+    path.join("/project", "build", "native", "ova_ffmpeg_demux_worker.exe"),
+    path.join("/project", "build", "native", "Release", "ova_ffmpeg_demux_worker.exe"),
   ]);
   assert.equal(
     defaultFfmpegBundleManifestCandidates({ projectDirectory: "/project" })[0],

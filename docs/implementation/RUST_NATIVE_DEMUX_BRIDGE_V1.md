@@ -2,7 +2,7 @@
 
 ## 状态
 
-`av1-native-demux` 是 `av1scope_demux_*_v1` 与未来 Rust Worker 之间的窄桥接层。当前已完成源码、mock adapter 单测和静态契约检查；本机没有 `cargo`/`rustc`，所以尚未把它标记为已编译，也尚未接入默认 GUI 分析路径。
+`av1-native-demux` 是 `ova_demux_*_v1` 与未来 Rust Worker 之间的窄桥接层。当前已完成源码、mock adapter 单测和静态契约检查；本机没有 `cargo`/`rustc`，所以尚未把它标记为已编译，也尚未接入默认 GUI 分析路径。
 
 ## 所有权
 

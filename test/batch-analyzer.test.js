@@ -13,7 +13,7 @@ import { stringifyCanonical } from "../src/json.js";
 import { makeObu } from "./fixtures.js";
 
 test("batch enumeration is lexical, extension-bounded, and optionally recursive", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-batch-enum-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-batch-enum-"));
   try {
     await mkdir(path.join(root, "nested"));
     await writeFile(path.join(root, "z.OBU"), makeObu({ type: 2 }));
@@ -46,7 +46,7 @@ test("batch enumeration is lexical, extension-bounded, and optionally recursive"
 });
 
 test("batch analysis is byte-deterministic across concurrency levels", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-batch-run-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-batch-run-"));
   try {
     await mkdir(path.join(root, "nested"));
     await writeFile(path.join(root, "clean.obu"), makeObu({ type: 2 }));
@@ -76,7 +76,7 @@ test("batch analysis is byte-deterministic across concurrency levels", async () 
 });
 
 test("batch analysis can atomically persist per-file content snapshots", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-batch-snapshot-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-batch-snapshot-"));
   try {
     const snapshotDirectory = path.join(root, "snapshots");
     await writeFile(path.join(root, "one.obu"), makeObu({ type: 2 }));
@@ -97,7 +97,7 @@ test("batch analysis can atomically persist per-file content snapshots", async (
 });
 
 test("batch per-file byte budget records a stable failure and continues", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-batch-limit-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-batch-limit-"));
   try {
     await writeFile(path.join(root, "small.obu"), makeObu({ type: 2 }));
     const report = await analyzeBatchDirectory(root, {

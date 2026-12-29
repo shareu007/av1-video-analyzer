@@ -4,24 +4,24 @@
 #include <sys/resource.h>
 #endif
 
-#include "av1scope_worker_limits.h"
+#include "ova_worker_limits.h"
 
 #define MAX_WORKER_ADDRESS_SPACE (UINT64_C(768) * UINT64_C(1024) * UINT64_C(1024))
 #define MAX_WORKER_FILE_DESCRIPTORS 16U
 
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)
-#define AV1SCOPE_ADDRESS_SANITIZER 1
+#define OVA_ADDRESS_SANITIZER 1
 #endif
 #endif
 #if defined(__SANITIZE_ADDRESS__)
-#define AV1SCOPE_ADDRESS_SANITIZER 1
+#define OVA_ADDRESS_SANITIZER 1
 #endif
 
-int av1scope_apply_worker_limits(void) {
+int ova_apply_worker_limits(void) {
 #if defined(__unix__) || defined(__APPLE__)
   struct rlimit limit;
-#if !defined(AV1SCOPE_ADDRESS_SANITIZER)
+#if !defined(OVA_ADDRESS_SANITIZER)
   limit.rlim_cur = (rlim_t)MAX_WORKER_ADDRESS_SPACE;
   limit.rlim_max = (rlim_t)MAX_WORKER_ADDRESS_SPACE;
   if (setrlimit(RLIMIT_AS, &limit) != 0) {

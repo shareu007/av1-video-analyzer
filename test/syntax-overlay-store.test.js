@@ -45,7 +45,7 @@ async function createFixture(root) {
 }
 
 test("syntax overlay merges derived fields with stable global node IDs", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-syntax-overlay-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-syntax-overlay-"));
   try {
     const fixture = await createFixture(root);
     const ids = fixture.derived.map(({ derivedSnapshotId }) => derivedSnapshotId).reverse();
@@ -116,7 +116,7 @@ test("syntax overlay merges derived fields with stable global node IDs", async (
 });
 
 test("syntax overlay rejects duplicate OBU results and content tampering", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-overlay-tamper-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-overlay-tamper-"));
   try {
     const fixture = await createFixture(root);
     const record = fixture.report.obus[0];
@@ -163,7 +163,7 @@ test("syntax overlay rejects duplicate OBU results and content tampering", async
 });
 
 test("syntax overlay cleanup removes only recognized stale transactions", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-overlay-cleanup-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-overlay-cleanup-"));
   try {
     const overlayRoot = path.join(root, "syntax-overlays");
     const stale = path.join(overlayRoot, ".pending.77.12345678-1234-1234-1234-123456789abc.tmp");

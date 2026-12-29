@@ -25,7 +25,7 @@ function sink() {
 }
 
 test("CLI writes a report and refuses an implicit overwrite", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-cli-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-cli-"));
   try {
     const inputPath = path.join(directory, "input.obu");
     const outputPath = path.join(directory, "report.json");
@@ -58,7 +58,7 @@ test("CLI writes a report and refuses an implicit overwrite", async () => {
 });
 
 test("CLI strict mode returns 2 for structural errors", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-cli-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-cli-"));
   try {
     const inputPath = path.join(directory, "broken.obu");
     await writeFile(inputPath, Buffer.from([0b00001010, 0x80]));
@@ -78,7 +78,7 @@ test("CLI strict mode returns 2 for structural errors", async () => {
 });
 
 test("CLI exposes the OBU record budget and strict mode treats exhaustion as incomplete", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-cli-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-cli-"));
   try {
     const inputPath = path.join(directory, "dense.obu");
     await writeFile(inputPath, Buffer.concat(Array(5).fill(makeObu({ type: 2 }))));
@@ -122,7 +122,7 @@ test("CLI help and version do not require an input", async () => {
 });
 
 test("CLI runs a cache recovery rehearsal without mutating the source store", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-cli-recovery-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-cli-recovery-"));
   try {
     const snapshotRoot = path.join(directory, "snapshots");
     const report = analyzeBuffer(makeObu({ type: 2 }), { sourceName: "recovery.obu" });
@@ -146,7 +146,7 @@ test("CLI runs a cache recovery rehearsal without mutating the source store", as
 });
 
 test("CLI batch emits deterministic JSON/CSV and strict status without stopping at diagnostics", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-cli-batch-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-cli-batch-"));
   try {
     const nested = path.join(directory, "nested");
     await mkdir(nested);
@@ -185,7 +185,7 @@ test("CLI batch emits deterministic JSON/CSV and strict status without stopping 
 });
 
 test("CLI queries immutable snapshot pages and exports projected CSV", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-cli-query-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-cli-query-"));
   try {
     const snapshotRoot = path.join(directory, "snapshots");
     const report = analyzeBuffer(Buffer.concat([
@@ -230,7 +230,7 @@ test("CLI queries immutable snapshot pages and exports projected CSV", async () 
 });
 
 test("CLI cache GC previews by default and requires explicit apply", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-cli-gc-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-cli-gc-"));
   try {
     const snapshotRoot = path.join(directory, "snapshots");
     const pending = path.join(
@@ -264,7 +264,7 @@ test("CLI cache GC previews by default and requires explicit apply", async () =>
 });
 
 test("CLI commits a content-addressed analysis snapshot", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-cli-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-cli-"));
   try {
     const inputPath = path.join(directory, "input.obu");
     const snapshotRoot = path.join(directory, "snapshots");
@@ -297,7 +297,7 @@ test("CLI commits a content-addressed analysis snapshot", async () => {
 });
 
 test("CLI streams a raw OBU file directly into a snapshot index", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-cli-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-cli-"));
   try {
     const inputPath = path.join(directory, "dense.obu");
     const snapshotRoot = path.join(directory, "stream-index");
@@ -309,7 +309,7 @@ test("CLI streams a raw OBU file directly into a snapshot index", async () => {
       "index", inputPath, "--snapshot-dir", snapshotRoot, "--max-obus", "3000",
     ], { stdout: stdout.stream, stderr: stderr.stream }), 0);
     const result = JSON.parse(stdout.value());
-    assert.equal(result.kind, "av1scope-streaming-index");
+    assert.equal(result.kind, "ova-streaming-index");
     assert.equal(result.summary.obuCount, 2_500);
     assert.equal(result.collections.obus, 2_500);
     assert.equal(result.collections.syntaxNodes, 0);
@@ -321,7 +321,7 @@ test("CLI streams a raw OBU file directly into a snapshot index", async () => {
 });
 
 test("CLI replays and exports a verified derived syntax snapshot", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-cli-derived-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-cli-derived-"));
   try {
     const snapshotRoot = path.join(directory, "snapshots");
     const outputPath = path.join(directory, "derived.json");
@@ -393,7 +393,7 @@ test("CLI replays and exports a verified derived syntax snapshot", async () => {
 });
 
 test("CLI compares aligned AV1 streams as JSON and CSV", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-cli-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-cli-"));
   try {
     const reference = path.join(directory, "reference.ivf");
     const candidate = path.join(directory, "candidate.ivf");
@@ -402,7 +402,7 @@ test("CLI compares aligned AV1 streams as JSON and CSV", async () => {
     const json = sink();
     assert.equal(await runCli(["compare", reference, candidate], { stdout: json.stream }), 0);
     const report = JSON.parse(json.value());
-    assert.equal(report.kind, "av1scope-frame-comparison");
+    assert.equal(report.kind, "ova-frame-comparison");
     assert.equal(report.summary.frameCount, 1);
     assert.equal(report.frames[0].identical, true);
 

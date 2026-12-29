@@ -19,8 +19,9 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_DIR = path.resolve(SCRIPT_DIR, "..");
 const RUNTIME_DEST = path.join(DESKTOP_DIR, "src-tauri", "resources", "runtime");
 
-const DEFAULT_NODE_VERSION = process.env.AV1SCOPE_NODE_VERSION || "22.14.0";
-const DEFAULT_FFMPEG_URL = process.env.AV1SCOPE_FFMPEG_URL
+const DEFAULT_NODE_VERSION = process.env.OVA_NODE_VERSION || process.env.AV1SCOPE_NODE_VERSION || "22.14.0";
+const DEFAULT_FFMPEG_URL = process.env.OVA_FFMPEG_URL
+  || process.env.AV1SCOPE_FFMPEG_URL
   || "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-8.1.zip";
 
 function parseArgs(argv) {
@@ -187,7 +188,7 @@ async function fetchWindowsFfmpeg(ffmpegUrl, workDir) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const workDir = await mkdtemp(path.join(os.tmpdir(), "av1scope-win-runtime-"));
+  const workDir = await mkdtemp(path.join(os.tmpdir(), "ova-win-runtime-"));
   try {
     await mkdir(RUNTIME_DEST, { recursive: true });
     if (!options.skipNode) {

@@ -3,7 +3,7 @@
 ```bash
 npm run native:build
 # 可选：本地固定 FFmpeg checkout 可用时构建 release bundle
-AV1SCOPE_FFMPEG_REPOSITORY=/fixed/src/FFmpeg npm run native:build:ffmpeg
+OVA_FFMPEG_REPOSITORY=/fixed/src/FFmpeg npm run native:build:ffmpeg
 npm run check:ffmpeg-release
 # 可选：固定 libaom 源码可用时启用真实块级 inspection
 npm run native:build:inspection -- --source /fixed/src/aom --expected-revision REVISION
@@ -24,7 +24,7 @@ npm run gui
 - 打开含 inter/compound 块的文件后，帧预览可启用 `MV arrows`，切换 MV1/MV2、缩放和最小位移；点击块后 Inspector 同时显示 raw MV 与像素位移；
 - 展开“块统计 · 亮度”查看 coverage、overlap/duplicate、QIndex 直方图和模式/分区/尺寸等分布；切换 Intra/Inter/Skip/Compound/MV/非零系数过滤时，画布、计数和空间拾取同步更新；
 - “导出”菜单提供 JSON/CSV/PNG；
-- 报告自动写入 `.av1scope-cache/`，“工具”菜单提供快照、块数据导入和存储维护入口。
+- 报告自动写入 `.ova-cache/`，“工具”菜单提供快照、块数据导入和存储维护入口。
 - 选择超过 64 MiB 的文件会自动建立流式 Snapshot，并在完成后打开分页概览。
 
 真实文件用“打开码流”或拖放；如不需要落盘，使用：
@@ -61,5 +61,5 @@ npm run gui -- --no-snapshot
 固定版构建的额外验证：
 
 ```bash
-AV1SCOPE_LIBAOM_BUILD_MANIFEST=build/native-v3.12.1-golden/libaom-build-manifest.json npm run check:libaom-release
+OVA_LIBAOM_BUILD_MANIFEST=build/native-v3.12.1-golden/libaom-build-manifest.json npm run check:libaom-release
 ```

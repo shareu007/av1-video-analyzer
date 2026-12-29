@@ -18,7 +18,7 @@
 {
   "derivedSnapshotId": "<sha256>",
   "schemaVersion": 1,
-  "kind": "av1scope-derived-syntax-snapshot",
+  "kind": "ova-derived-syntax-snapshot",
   "parentSnapshotId": "<sha256>",
   "sourceBinding": {
     "expectedSize": 1234,
@@ -45,7 +45,7 @@
     "transport": "client-submitted-payload"
   },
   "provenance": {
-    "parser": "av1scope-structural-parser",
+    "parser": "ova-structural-parser",
     "parserVersion": "0.1.0",
     "operation": "snapshot-obu-syntax-inspection"
   },
@@ -67,8 +67,8 @@
 
 - `POST /api/snapshots/:parent/inspect/:obuId`：解析并创建/复用派生 Snapshot，响应保留检查字段并增加 `derivedSnapshot.id/created`。
 - `GET /api/derived-syntax/:id`：验证父快照和内容摘要后返回 manifest。
-- `av1scope replay-derived <id> --snapshot-dir <root>`：验证并输出规范化 JSON；支持 `--output`、`--compact` 和 `--force`。
-- `av1scope rebuild-derived-index <parent> --snapshot-dir <root>`：扫描并验证内容目录，重建 parent/OBU 查询索引。
+- `ova replay-derived <id> --snapshot-dir <root>`：验证并输出规范化 JSON；支持 `--output`、`--compact` 和 `--force`。
+- `ova rebuild-derived-index <parent> --snapshot-dir <root>`：扫描并验证内容目录，重建 parent/OBU 查询索引。
 
 ## Parent/OBU 索引
 

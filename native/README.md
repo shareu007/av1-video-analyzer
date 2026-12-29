@@ -1,20 +1,20 @@
-# AV1Scope native adapter ABI v1
+# OpenVideoAnalyzer native adapter ABI v1
 
 该目录冻结 Rust core 与版本敏感 C/C++ 库之间的窄 C11 接缝，包含真实 libavformat demux adapter，以及可承载有状态解码会话的 inspection Worker。固定 libaom v3.12.1 producer 已实现完整 feature 127，并通过真实 AV1 Block Golden。
 
 ## 文件
 
-- `include/av1scope_abi.h`：共同状态、范围、取消/deadline 与 adapter provenance；
-- `include/av1scope_demux.h`：只读 `read_at` 输入、stream info、逐 sample source range；
-- `include/av1scope_inspection.h`：固定布局 BlockRecord 与有界 chunk callback；
-- `include/av1scope_libaom_patch.h` + `libaom_inspection_adapter.c`：固定 instrumented fork 的逐块私有事件接缝，以及公共 ABI 的校验/chunk/backpressure/provenance bridge；
+- `include/ova_abi.h`：共同状态、范围、取消/deadline 与 adapter provenance；
+- `include/ova_demux.h`：只读 `read_at` 输入、stream info、逐 sample source range；
+- `include/ova_inspection.h`：固定布局 BlockRecord 与有界 chunk callback；
+- `include/ova_libaom_patch.h` + `libaom_inspection_adapter.c`：固定 instrumented fork 的逐块私有事件接缝，以及公共 ABI 的校验/chunk/backpressure/provenance bridge；
 - `libaom_builtin_inspection_patch.c`：消费 `AV1_SET_INSPECTION_CALLBACK`/`insp_mi_data`，处理 temporal-unit 子帧游标，并输出 partition 与真实 luma non-zero coefficient count；
 - `inspection_worker.c`：一次进程处理完整帧序列、校验 chunk/BlockRecord 并输出有界 little-endian IPC；
 - `abi-smoke.c`：C11 类型、callback 和关键 size/offset 编译断言；
 - `ffmpeg_demux_adapter.c`：真实 custom-AVIO libavformat producer；不接收路径，不暴露第三方对象；
 - `ffmpeg_demux_worker.c`：版本化固定记录 IPC 的专用进程；不接收路径，限制输入/记录/address-space/CPU/core dump；
-- `worker_sandbox.c` / `include/av1scope_worker_sandbox.h`：Linux x86_64/aarch64 的 `no_new_privs` + seccomp 高风险 syscall denylist；禁用路径打开、网络、进程创建/执行、跨进程内存、mount/namespace、BPF/keyring/io_uring 等入口；
-- `worker_limits.c` / `include/av1scope_worker_limits.h`：Worker 共享的 address-space/CPU/core/file-descriptor rlimit 实现；
+- `worker_sandbox.c` / `include/ova_worker_sandbox.h`：Linux x86_64/aarch64 的 `no_new_privs` + seccomp 高风险 syscall denylist；禁用路径打开、网络、进程创建/执行、跨进程内存、mount/namespace、BPF/keyring/io_uring 等入口；
+- `worker_limits.c` / `include/ova_worker_limits.h`：Worker 共享的 address-space/CPU/core/file-descriptor rlimit 实现；
 - `CMakeLists.txt`：生成隐藏符号的 shared adapter library 与运行时 harness；
 - `test/ffmpeg-demux-smoke.c`：真实 adapter 的 sample、取消、deadline、track、预算、malformed 和有界 fuzz-drain 验收；
 - `test/mock_adapters.c`、`test/libaom-patch-stub.c` 与 smoke：仅用于测试的 ABI/bridge 闭环，不产生或伪造 FFmpeg/libaom 分析结果；`test/libaom-fixture` 另外以确定性 MI grid 编译生产映射源码，验证上游字段适配和 Worker IPC；

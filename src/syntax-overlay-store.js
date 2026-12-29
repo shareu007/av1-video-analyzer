@@ -7,7 +7,7 @@ import { stringifyCanonical } from "./json.js";
 import { readSnapshotManifest } from "./snapshot-store.js";
 
 export const SYNTAX_OVERLAY_SCHEMA_VERSION = 1;
-export const SYNTAX_OVERLAY_KIND = "av1scope-syntax-overlay-snapshot";
+export const SYNTAX_OVERLAY_KIND = "ova-syntax-overlay-snapshot";
 export const DEFAULT_SYNTAX_OVERLAY_CHUNK_SIZE = 1_000;
 const OVERLAY_DIRECTORY_NAME = "syntax-overlays";
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
@@ -392,7 +392,7 @@ export async function readSyntaxOverlayPage(
     const full = await readSyntaxOverlaySnapshot(rootDirectory, overlaySnapshotId);
     return {
       schemaVersion: 1,
-      kind: "av1scope-syntax-overlay-page",
+      kind: "ova-syntax-overlay-page",
       overlaySnapshotId,
       collection,
       offset,
@@ -415,7 +415,7 @@ export async function readSyntaxOverlayPage(
   }
   return {
     schemaVersion: 1,
-    kind: "av1scope-syntax-overlay-page",
+    kind: "ova-syntax-overlay-page",
     overlaySnapshotId,
     collection,
     offset,

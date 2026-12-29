@@ -1,10 +1,9 @@
 #![forbid(unsafe_code)]
 
 use av1_native_sys::{
-    ABI_VERSION_V1, BLOCK_DETAILS_MASK_V2, BLOCK_MODE_SKIP_V1, BLOCK_NONE_U8,
-    BlockChunkV1, BlockChunkV2, BlockRecordV1, BlockRecordV2,
-    INSPECTION_ABI_VERSION_V2, MAX_BLOCKS_PER_CHUNK_V1, MotionVectorV1,
-    SAMPLE_FLAGS_MASK_V1, SampleV1, StatusCodeV1, StatusV1,
+    ABI_VERSION_V1, BLOCK_DETAILS_MASK_V2, BLOCK_MODE_SKIP_V1, BLOCK_NONE_U8, BlockChunkV1,
+    BlockChunkV2, BlockRecordV1, BlockRecordV2, INSPECTION_ABI_VERSION_V2, MAX_BLOCKS_PER_CHUNK_V1,
+    MotionVectorV1, SAMPLE_FLAGS_MASK_V1, SampleV1, StatusCodeV1, StatusV1,
 };
 use core::fmt;
 use core::mem::size_of;
@@ -31,7 +30,10 @@ impl fmt::Display for ContractError {
             Self::UnknownStatus(value) => write!(formatter, "unknown native status {value}"),
             Self::LayoutTooLarge => formatter.write_str("native struct size exceeds u32"),
             Self::StructTooSmall { actual, required } => {
-                write!(formatter, "native struct is {actual} bytes; {required} required")
+                write!(
+                    formatter,
+                    "native struct is {actual} bytes; {required} required"
+                )
             }
             Self::AbiMismatch { actual } => write!(formatter, "unsupported native ABI {actual}"),
             Self::RangeOverflow => formatter.write_str("native range overflows"),
@@ -172,15 +174,12 @@ pub fn validate_block(record: &BlockRecordV1, limits: BlockLimits) -> Result<(),
     Ok(())
 }
 
-/// Validates the append-only BlockRecord v2 fields and its inherited v1 values.
+/// Validates the append-only `BlockRecord` v2 fields and its inherited v1 values.
 ///
 /// # Errors
 ///
 /// Rejects ABI/layout drift, invalid geometry/scalars/vectors, or unknown detail flags.
-pub fn validate_block_v2(
-    record: &BlockRecordV2,
-    limits: BlockLimits,
-) -> Result<(), ContractError> {
+pub fn validate_block_v2(record: &BlockRecordV2, limits: BlockLimits) -> Result<(), ContractError> {
     validate_prefix_version::<BlockRecordV2>(
         record.struct_size,
         record.abi_version,
@@ -189,8 +188,14 @@ pub fn validate_block_v2(
     if record.width == 0 || record.height == 0 || record.plane > 2 {
         return Err(ContractError::InvalidBlockGeometry);
     }
-    let right = record.x.checked_add(record.width).ok_or(ContractError::InvalidBlockGeometry)?;
-    let bottom = record.y.checked_add(record.height).ok_or(ContractError::InvalidBlockGeometry)?;
+    let right = record
+        .x
+        .checked_add(record.width)
+        .ok_or(ContractError::InvalidBlockGeometry)?;
+    let bottom = record
+        .y
+        .checked_add(record.height)
+        .ok_or(ContractError::InvalidBlockGeometry)?;
     if right > limits.frame_width || bottom > limits.frame_height {
         return Err(ContractError::InvalidBlockGeometry);
     }
@@ -234,9 +239,7 @@ pub fn validate_chunk_metadata(
     limits: BlockLimits,
 ) -> Result<(), ContractError> {
     validate_prefix::<BlockChunkV1>(chunk.struct_size, chunk.abi_version)?;
-    let negotiated = limits
-        .maximum_blocks_per_chunk
-        .min(MAX_BLOCKS_PER_CHUNK_V1);
+    let negotiated = limits.maximum_blocks_per_chunk.min(MAX_BLOCKS_PER_CHUNK_V1);
     if negotiated == 0 || chunk.record_count > negotiated {
         return Err(ContractError::ResourceLimit);
     }
@@ -252,7 +255,7 @@ pub fn validate_chunk_metadata(
     Ok(())
 }
 
-/// Validates BlockRecord v2 chunk metadata without dereferencing its borrowed pointer.
+/// Validates `BlockRecord` v2 chunk metadata without dereferencing its borrowed pointer.
 ///
 /// # Errors
 ///
@@ -272,7 +275,10 @@ pub fn validate_chunk_metadata_v2(
     }
     if chunk.final_chunk > 1
         || (chunk.record_count != 0 && chunk.records.is_null())
-        || chunk.first_block_id.checked_add(u64::from(chunk.record_count)).is_none()
+        || chunk
+            .first_block_id
+            .checked_add(u64::from(chunk.record_count))
+            .is_none()
     {
         return Err(ContractError::InvalidChunk);
     }
@@ -285,9 +291,9 @@ mod tests {
     use core::ptr::NonNull;
 
     use av1_native_sys::{
-        ABI_VERSION_V1, BLOCK_MODE_INTRA_V1, BLOCK_NONE_I16, BLOCK_NONE_I32,
-        BLOCK_NONE_U8, BlockChunkV1, BlockRecordV1, ByteRangeV1, MotionVectorV1,
-        SAMPLE_FLAG_KEYFRAME_V1, SampleV1, StatusV1,
+        ABI_VERSION_V1, BLOCK_MODE_INTRA_V1, BLOCK_NONE_I16, BLOCK_NONE_I32, BLOCK_NONE_U8,
+        BlockChunkV1, BlockRecordV1, ByteRangeV1, MotionVectorV1, SAMPLE_FLAG_KEYFRAME_V1,
+        SampleV1, StatusV1,
     };
 
     use super::{
@@ -336,23 +342,23 @@ mod tests {
             tx_type: BLOCK_NONE_I16,
             coeff_non_zero: BLOCK_NONE_I32,
             filter_summary: BLOCK_NONE_I32,
-            motion_vectors: [
-                MotionVectorV1 {
-                    row: 0,
-                    column: 0,
-                    precision: 0,
-                    valid: 0,
-                    reserved: 0,
-                };
-                2
-            ],
+            motion_vectors: [MotionVectorV1 {
+                row: 0,
+                column: 0,
+                precision: 0,
+                valid: 0,
+                reserved: 0,
+            }; 2],
         }
     }
 
     #[test]
     fn status_normalization_rejects_unknown_values() {
         assert_eq!(normalize_status(0), Ok(StatusV1::Ok));
-        assert_eq!(normalize_status(u32::MAX), Err(ContractError::UnknownStatus(u32::MAX)));
+        assert_eq!(
+            normalize_status(u32::MAX),
+            Err(ContractError::UnknownStatus(u32::MAX))
+        );
     }
 
     #[test]
@@ -364,7 +370,10 @@ mod tests {
         assert_eq!(validate_sample(&sample(), limits), Ok(()));
         let mut escaped = sample();
         escaped.source_range.length = 9;
-        assert_eq!(validate_sample(&escaped, limits), Err(ContractError::ResourceLimit));
+        assert_eq!(
+            validate_sample(&escaped, limits),
+            Err(ContractError::ResourceLimit)
+        );
         escaped.source_range.start = u64::MAX;
         escaped.source_range.length = 2;
         assert_eq!(
@@ -390,7 +399,10 @@ mod tests {
         assert_eq!(validate_block(&valid, limits), Ok(()));
         let mut outside = valid;
         outside.x = 1;
-        assert_eq!(validate_block(&outside, limits), Err(ContractError::InvalidBlockGeometry));
+        assert_eq!(
+            validate_block(&outside, limits),
+            Err(ContractError::InvalidBlockGeometry)
+        );
 
         let chunk = BlockChunkV1 {
             struct_size: u32::try_from(size_of::<BlockChunkV1>()).unwrap(),

@@ -28,7 +28,7 @@ function command(name, args, options = {}) {
 function nativeEnvironment() {
   return {
     ...process.env,
-    ASAN_OPTIONS: `detect_leaks=${process.env.AV1SCOPE_NATIVE_LEAKS === "1" ? 1 : 0}:halt_on_error=1`,
+    ASAN_OPTIONS: `detect_leaks=${process.env.OVA_NATIVE_LEAKS === "1" ? 1 : 0}:halt_on_error=1`,
     UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1",
   };
 }
@@ -144,7 +144,7 @@ test("native demux IPC decoder rejects truncated and post-terminal streams", () 
 
 test("native demux result adapter preserves packet scalars", () => {
   const probe = nativeDemuxResultToProbe({
-    protocol: "av1scope.native-demux-worker.v1",
+    protocol: "ova.native-demux-worker.v1",
     stream: {
       trackId: 2, width: 64, height: 36,
       timeBaseNum: 1, timeBaseDen: 30, sampleCount: 1,
@@ -220,7 +220,7 @@ test("native demux parent classifies cancellation, timeout, and crash", async ()
 });
 
 test("native demux parent detects executable changes during analysis", async () => {
-  const temporary = await mkdtemp(path.join(os.tmpdir(), "av1scope-worker-fingerprint-"));
+  const temporary = await mkdtemp(path.join(os.tmpdir(), "ova-worker-fingerprint-"));
   try {
     const executable = path.join(temporary, "worker.bin");
     await writeFile(executable, Buffer.from("stable worker bytes"));
@@ -261,10 +261,10 @@ test("native demux process isolates libavformat and matches ffprobe", async (con
     context.skip("native FFmpeg development/runtime tools unavailable");
     return;
   }
-  const temporary = await mkdtemp(path.join(os.tmpdir(), "av1scope-demux-worker-"));
+  const temporary = await mkdtemp(path.join(os.tmpdir(), "ova-demux-worker-"));
   try {
     const executable = path.join(temporary, "worker");
-    const sanitizerFlags = process.env.AV1SCOPE_NATIVE_SANITIZERS === "1"
+    const sanitizerFlags = process.env.OVA_NATIVE_SANITIZERS === "1"
       ? ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
       : [];
     const build = command(cc, [
@@ -379,7 +379,7 @@ test("native demux process isolates libavformat and matches ffprobe", async (con
         })),
       );
       assert.deepEqual(nativeReport.obus, referenceReport.obus);
-      assert.equal(nativeReport.provenance.demux.implementation, "av1scope-native-demux-worker-v1");
+      assert.equal(nativeReport.provenance.demux.implementation, "ova-native-demux-worker-v1");
       assert.match(nativeReport.provenance.demux.adapterVersion, /^61\./u);
       assert.equal(
         nativeReport.provenance.demux.workerSandboxFlags,
@@ -387,11 +387,11 @@ test("native demux process isolates libavformat and matches ffprobe", async (con
       );
       assert.deepEqual(nativeReport.provenance.demux.workerExecutable, result.workerExecutable);
       assert.equal(referenceReport.provenance.demux.implementation, "ffprobe-reference");
-      if (process.env.AV1SCOPE_NATIVE_SANITIZERS !== "1") {
+      if (process.env.OVA_NATIVE_SANITIZERS !== "1") {
         const guiReport = JSON.parse(await analyzeGuiJsonInWorker(input, `gui.${extension}`, {
           nativeDemuxWorkerExecutable: executable,
         }));
-        assert.equal(guiReport.provenance.demux.implementation, "av1scope-native-demux-worker-v1");
+        assert.equal(guiReport.provenance.demux.implementation, "ova-native-demux-worker-v1");
         assert.deepEqual(guiReport.obus, nativeReport.obus);
 
         let cliOutput = "";
@@ -402,7 +402,7 @@ test("native demux process isolates libavformat and matches ffprobe", async (con
           stderr: { write: () => {} },
         }), 0);
         const cliReport = JSON.parse(cliOutput);
-        assert.equal(cliReport.provenance.demux.implementation, "av1scope-native-demux-worker-v1");
+        assert.equal(cliReport.provenance.demux.implementation, "ova-native-demux-worker-v1");
         assert.deepEqual(cliReport.obus, nativeReport.obus);
       }
     }

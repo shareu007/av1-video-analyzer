@@ -23,7 +23,7 @@ await run("cmake", [
 ]);
 await run("cmake", [
   "--build", buildDirectory, "--config", "Release",
-  "--target", "av1scope_ffmpeg_demux_worker",
+  "--target", "ova_ffmpeg_demux_worker",
 ]);
 
 const worker = await discoverNativeWorker("demux", { environment: {} });

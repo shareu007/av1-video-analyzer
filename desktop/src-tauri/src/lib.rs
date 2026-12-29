@@ -1,4 +1,4 @@
-//! AV1Scope Tauri 2 desktop application library.
+//! OpenVideoAnalyzer Tauri 2 desktop application library.
 
 pub mod backend;
 pub mod job_object;
@@ -20,7 +20,7 @@ struct DesktopState {
 impl Default for DesktopState {
     fn default() -> Self {
         Self {
-            status: BackendStatusPayload::starting("Initializing AV1Scope desktop…"),
+            status: BackendStatusPayload::starting("Initializing OpenVideoAnalyzer desktop…"),
             backend: None,
             starting: false,
         }
@@ -62,7 +62,7 @@ fn start_backend_async(app: AppHandle, shared: SharedDesktopState) {
             old.shutdown();
         }
         guard.starting = true;
-        guard.status = BackendStatusPayload::starting("Starting local AV1Scope analysis service…");
+        guard.status = BackendStatusPayload::starting("Starting local OpenVideoAnalyzer analysis service…");
         let _ = app.emit("backend-status", guard.status.clone());
     }
 
@@ -74,7 +74,7 @@ fn start_backend_async(app: AppHandle, shared: SharedDesktopState) {
         let snapshot_dir = app
             .path()
             .app_cache_dir()
-            .unwrap_or_else(|_| std::env::temp_dir().join("av1scope-desktop"))
+            .unwrap_or_else(|_| std::env::temp_dir().join("open-video-analyzer-desktop"))
             .join("snapshots");
 
         let resolution = match resolve_runtime_paths(
@@ -104,7 +104,7 @@ fn start_backend_async(app: AppHandle, shared: SharedDesktopState) {
 
                 if let Some(window) = app.get_webview_window("main") {
                     if let Err(nav_err) = window.navigate(target_url) {
-                        eprintln!("av1scope-desktop: window.navigate failed: {nav_err}");
+                        eprintln!("open-video-analyzer-desktop: window.navigate failed: {nav_err}");
                     }
                 }
             }
@@ -159,7 +159,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building AV1Scope desktop application");
+        .expect("error while building OpenVideoAnalyzer desktop application");
 
     app.run(move |_app_handle, event| {
         if let RunEvent::Exit = event {

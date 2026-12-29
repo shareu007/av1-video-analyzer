@@ -84,7 +84,7 @@ async function client(fetch, crypto = webcrypto) {
   source = source.replace(/import\s*\{[^}]+\}\s*from\s*"[^"]+";/g, "");
   vm.runInContext(source, context, { filename: "public/app.js" });
   await new Promise(setImmediate);
-  return { context, elements, document, app: context.window.__AV1SCOPE__ };
+  return { context, elements, document, app: context.window.__OVA__ };
 }
 
 const health = () => Response.json({ capabilities: {} });

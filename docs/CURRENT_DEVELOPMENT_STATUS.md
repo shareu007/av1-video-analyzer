@@ -1,11 +1,11 @@
-# AV1Scope 当前开发现状
+# OpenVideoAnalyzer 当前开发现状
 
 更新时间：2026-08-21
 项目状态：**Validating（Node reference path 可运行，最终 Rust/Tauri 产品迁移中）**
 
 ## 1. 当前结论
 
-AV1Scope 已经形成一套可以运行和自动验证的 AV1 码流分析参考产品，覆盖 raw low-overhead OBU、IVF、MP4/ISOBMFF、WebM/Matroska，具备结构解析、时间线、字段检查、帧预览、比较分析、Snapshot、查询、批处理和 CLI。Linux 上已经有真实 libavformat C adapter 和独立 Native Demux Worker，可由 GUI/CLI 显式启用。
+OpenVideoAnalyzer 已经形成一套可以运行和自动验证的 AV1 码流分析参考产品，覆盖 raw low-overhead OBU、IVF、MP4/ISOBMFF、WebM/Matroska，具备结构解析、时间线、字段检查、帧预览、比较分析、Snapshot、查询、批处理和 CLI。Linux 上已经有真实 libavformat C adapter 和独立 Native Demux Worker，可由 GUI/CLI 显式启用。
 
 当前实现适合作为：
 
@@ -81,7 +81,7 @@ AV1Scope 已经形成一套可以运行和自动验证的 AV1 码流分析参考
 - BlockRecord v1 的 88-byte ABI 保持不变；104-byte v2 追加 MI coordinates、compound type 与 quant delta，C/Rust/Worker/Node/Snapshot/GUI 已同步；
 - inspection 结果自动进入 GUI，并可写入独立的内容寻址 Block Overlay Snapshot，支持 parent binding、chunk checksum、分页读取、GC 引用和恢复演练；
 - inspection 端到端证据包含 test-only mock 以及确定性 libaom MI fixture；后者会编译生产映射源码并贯通 adapter/Worker/Node，但仍不代表真实 AV1 解码 Golden。
-- 已实现 `av1scope_libaom_patch` 私有逐块事件 ABI 和公共 inspection adapter bridge，覆盖 event 校验、连续 block ID、chunk/backpressure、取消/deadline、feature flags 与固定 build ID；test stub 只验证 bridge mechanics；
+- 已实现 `ova_libaom_patch` 私有逐块事件 ABI 和公共 inspection adapter bridge，覆盖 event 校验、连续 block ID、chunk/backpressure、取消/deadline、feature flags 与固定 build ID；test stub 只验证 bridge mechanics；
 - 已加入固定 libaom build manifest、artifact/license/SBOM provenance 校验和真实 Block Golden release gate；缺少真实 fork/Worker/Golden 时门禁明确保持 blocked。
 - 已固定 libaom v3.12.1 commit `10aece…`，自动应用 inspection patch `6520bc…` 并完成 static/PIC Worker 构建；feature mask 127 已包含 partition 与真实 luma non-zero coefficient count。
 - 已修正 `Av1DecodeReturn.buf` temporal-unit 游标处理，可连续解码 hidden/alt-ref/show-existing 子帧并只为显示帧输出块记录。
@@ -190,7 +190,7 @@ AV1Scope 已经形成一套可以运行和自动验证的 AV1 码流分析参考
 
 当前阶段可以表述为：
 
-> 已完成 AV1Scope 的可运行 Node reference analyzer、GUI/CLI、Snapshot/Query/Batch、Linux libavformat Native Demux Worker，以及有状态 inspection Worker → Block Overlay Snapshot → GUI 纵向链路；固定 libaom 3.12.1 producer、真实 Golden和固定 FFmpeg 7.1.5 LGPL 工程供应链门禁已通过。项目仍处于 Rust/Tauri、生产存储和安装包发行体系的过程中。
+> 已完成 OpenVideoAnalyzer 的可运行 Node reference analyzer、GUI/CLI、Snapshot/Query/Batch、Linux libavformat Native Demux Worker，以及有状态 inspection Worker → Block Overlay Snapshot → GUI 纵向链路；固定 libaom 3.12.1 producer、真实 Golden和固定 FFmpeg 7.1.5 LGPL 工程供应链门禁已通过。项目仍处于 Rust/Tauri、生产存储和安装包发行体系的过程中。
 
 不能表述为：
 

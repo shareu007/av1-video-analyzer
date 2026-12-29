@@ -16,12 +16,12 @@
 ## 计划与执行
 
 ```bash
-av1scope gc-cache --snapshot-dir ./snapshots
-av1scope gc-cache --snapshot-dir ./snapshots --minimum-age-ms 86400000
-av1scope gc-cache --snapshot-dir ./snapshots --apply
+ova gc-cache --snapshot-dir ./snapshots
+ova gc-cache --snapshot-dir ./snapshots --minimum-age-ms 86400000
+ova gc-cache --snapshot-dir ./snapshots --apply
 ```
 
-默认输出 `av1scope-snapshot-cache-gc-plan` 且 `mode=dry-run`。计划包含稳定 `planId`、当前 Derived 目录 revision、父/派生/overlay 引用计数、按相对路径排序的精确候选，以及明确为 0 的内容删除数。`--apply` 重新生成同一计划并逐项执行。
+默认输出 `ova-snapshot-cache-gc-plan` 且 `mode=dry-run`。计划包含稳定 `planId`、当前 Derived 目录 revision、父/派生/overlay 引用计数、按相对路径排序的精确候选，以及明确为 0 的内容删除数。`--apply` 重新生成同一计划并逐项执行。
 
 本地 GUI 的“存储维护”对话框使用相同契约：`GET /api/cache-gc?minimumAgeMs=...` 预览，`POST /api/cache-gc` 提交 `{ planId, minimumAgeMs }`。服务端仅在当前重新计算的 plan ID 与用户预览一致时执行；状态变化返回 `CACHE_GC_PLAN_STALE`，要求重新预览。
 

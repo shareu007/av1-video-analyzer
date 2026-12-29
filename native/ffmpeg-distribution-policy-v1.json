@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "av1scope.ffmpeg-distribution-policy.v1",
+  "schemaVersion": "ova.ffmpeg-distribution-policy.v1",
   "requiredLibraries": [
     "libavcodec",
     "libavfilter",

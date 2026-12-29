@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Smoke-tests the bundled Windows FFmpeg binary against AV1Scope's
+ * Smoke-tests the bundled Windows FFmpeg binary against OpenVideoAnalyzer's
  * decodeFramePreview and analyzeFrameLuma paths before packaging.
  */
 

@@ -52,7 +52,7 @@
 使用本机 FFmpeg 7.1.3 + libaom 生成 16×16 单帧 AV1 IVF：
 
 - ffprobe：AV1、16×16、1 frame；
-- AV1Scope：1 frame、3 OBU、0 warning、0 error；
+- OpenVideoAnalyzer：1 frame、3 OBU、0 warning、0 error；
 - OBU 顺序：Temporal Delimiter → Sequence Header → Frame；
 - Sequence Header：profile 0、reduced still-picture、level 0、最大尺寸 16×16；
 - 所有 OBU 使用绝对文件 byte range，报告 `complete=true`。

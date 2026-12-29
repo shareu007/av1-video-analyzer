@@ -17,11 +17,19 @@ use url::Url;
 
 use crate::job_object::{attach_child_to_job, JobObject};
 
-const LISTENING_PREFIX: &str = "AV1Scope GUI listening on ";
+const LISTENING_PREFIX: &str = "OpenVideoAnalyzer GUI listening on ";
+const LEGACY_LISTENING_PREFIX: &str = "AV1Scope GUI listening on ";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(120);
 const MAX_STDERR_LINES: usize = 40;
 const MAX_STDERR_BYTES: usize = 8 * 1024;
+
+fn read_env_with_legacy(primary: &str, legacy: &str) -> Option<String> {
+    env::var(primary)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| env::var(legacy).ok().filter(|v| !v.trim().is_empty()))
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -56,7 +64,7 @@ impl BackendStatusPayload {
     pub fn ready(url: String, resolution: &RuntimeResolution) -> Self {
         Self {
             state: "ready".to_string(),
-            message: Some("AV1Scope service ready".to_string()),
+            message: Some("OpenVideoAnalyzer service ready".to_string()),
             url: Some(url),
             error: None,
             node_source: Some(resolution.node_source.clone()),
@@ -121,7 +129,7 @@ impl Drop for RunningBackend {
 }
 
 fn is_valid_backend_root(candidate: &Path) -> bool {
-    candidate.join("bin").join("av1scope-gui.mjs").is_file()
+    candidate.join("bin").join("open-video-analyzer-gui.mjs").is_file()
         && candidate.join("src").join("gui-server.js").is_file()
         && candidate.join("public").join("index.html").is_file()
 }
@@ -167,7 +175,7 @@ fn native_worker_filename(base: &str) -> String {
 /// directory, and optional bundled native workers.
 ///
 /// Priority:
-/// 1. Explicit environment override (`AV1SCOPE_APP_ROOT`, `AV1SCOPE_NODE_BIN`)
+/// 1. Explicit environment override (`OVA_APP_ROOT`, `OVA_NODE_BIN`)
 /// 2. Bundled files under `<resource_dir>/backend` and `<resource_dir>/runtime`
 /// 3. Development repository / system `PATH` fallback
 pub fn resolve_runtime_paths(
@@ -177,10 +185,8 @@ pub fn resolve_runtime_paths(
     dev_repo_hint: Option<&Path>,
 ) -> Result<RuntimeResolution, String> {
     let mut backend_candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(env_root) = env::var("AV1SCOPE_APP_ROOT") {
-        if !env_root.trim().is_empty() {
-            backend_candidates.push(PathBuf::from(env_root));
-        }
+    if let Some(env_root) = read_env_with_legacy("OVA_APP_ROOT", "AV1SCOPE_APP_ROOT") {
+        backend_candidates.push(PathBuf::from(env_root));
     }
     if let Some(res) = resource_dir {
         backend_candidates.push(res.join("backend"));
@@ -210,7 +216,7 @@ pub fn resolve_runtime_paths(
                 .collect::<Vec<_>>()
                 .join("\n");
             format!(
-                "Could not locate AV1Scope backend files (bin/av1scope-gui.mjs, src/gui-server.js, public/index.html).\nSearched:\n{searched}"
+                "Could not locate OpenVideoAnalyzer backend files (bin/open-video-analyzer-gui.mjs, src/gui-server.js, public/index.html).\nSearched:\n{searched}"
             )
         })?;
 
@@ -243,11 +249,11 @@ pub fn resolve_runtime_paths(
     // 3. Optional bundled native workers
     let native_demux_worker = find_bundled_native_worker(
         &runtime_roots,
-        &native_worker_filename("av1scope_ffmpeg_demux_worker"),
+        &native_worker_filename("ova_ffmpeg_demux_worker"),
     );
     let native_inspection_worker = find_bundled_native_worker(
         &runtime_roots,
-        &native_worker_filename("av1scope_inspection_worker"),
+        &native_worker_filename("ova_inspection_worker"),
     );
 
     Ok(RuntimeResolution {
@@ -266,7 +272,7 @@ fn resolve_node_executable(
     runtime_roots: &[PathBuf],
     path_env: Option<&OsString>,
 ) -> Result<(PathBuf, String), String> {
-    if let Ok(env_node) = env::var("AV1SCOPE_NODE_BIN") {
+    if let Some(env_node) = read_env_with_legacy("OVA_NODE_BIN", "AV1SCOPE_NODE_BIN") {
         let p = PathBuf::from(env_node.trim());
         if p.is_file() {
             return Ok((p.clone(), format!("env ({})", p.display())));
@@ -295,7 +301,7 @@ fn resolve_node_executable(
     }
 
     Err(
-        "Node.js 20+ runtime was not found. Either install Node.js 20+ on Windows (https://nodejs.org/) or use the standalone AV1Scope installer with bundled runtime."
+        "Node.js 20+ runtime was not found. Either install Node.js 20+ on Windows (https://nodejs.org/) or use the standalone OpenVideoAnalyzer installer with bundled runtime."
             .to_string(),
     )
 }
@@ -350,11 +356,14 @@ pub fn build_child_path(
     env::join_paths(entries).ok()
 }
 
-/// Parses the `AV1Scope GUI listening on http://127.0.0.1:<port>` line emitted
-/// by `bin/av1scope-gui.mjs` and strictly validates that the target is loopback.
+/// Parses the `OpenVideoAnalyzer GUI listening on http://127.0.0.1:<port>` line emitted
+/// by `bin/open-video-analyzer-gui.mjs` and strictly validates that the target is loopback.
 pub fn parse_listening_url(line: &str) -> Option<Url> {
     let trimmed = line.trim();
-    let raw_url = trimmed.strip_prefix(LISTENING_PREFIX)?.trim();
+    let raw_url = trimmed
+        .strip_prefix(LISTENING_PREFIX)
+        .or_else(|| trimmed.strip_prefix(LEGACY_LISTENING_PREFIX))?
+        .trim();
     let parsed = Url::parse(raw_url).ok()?;
     if parsed.scheme() != "http" {
         return None;
@@ -367,7 +376,7 @@ pub fn parse_listening_url(line: &str) -> Option<Url> {
     Some(parsed)
 }
 
-fn wait_for_health(url: &Url, deadline: Instant) -> Result<(), String> {
+fn wait_for_health(url: &Url, child: &mut Child, deadline: Instant) -> Result<(), String> {
     let host = url.host_str().unwrap_or("127.0.0.1");
     let port = url
         .port()
@@ -379,6 +388,11 @@ fn wait_for_health(url: &Url, deadline: Instant) -> Result<(), String> {
     };
 
     while Instant::now() < deadline {
+        if let Ok(Some(exit_status)) = child.try_wait() {
+            return Err(format!(
+                "OpenVideoAnalyzer backend exited before passing health check ({exit_status})."
+            ));
+        }
         if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
@@ -399,11 +413,11 @@ fn wait_for_health(url: &Url, deadline: Instant) -> Result<(), String> {
     }
 
     Err(format!(
-        "Timed out waiting for AV1Scope backend health check at {url}"
+        "Timed out waiting for OpenVideoAnalyzer backend health check at {url}"
     ))
 }
 
-/// Spawns the Node.js AV1Scope GUI server, attaches it to a Windows Job Object,
+/// Spawns the Node.js OpenVideoAnalyzer GUI server, attaches it to a Windows Job Object,
 /// waits for the ephemeral loopback URL, and verifies `/api/health`.
 pub fn spawn_backend(resolution: RuntimeResolution) -> Result<RunningBackend, (String, String)> {
     fs::create_dir_all(&resolution.snapshot_dir).map_err(|err| {
@@ -416,7 +430,7 @@ pub fn spawn_backend(resolution: RuntimeResolution) -> Result<RunningBackend, (S
         )
     })?;
 
-    let gui_entry = resolution.backend_root.join("bin").join("av1scope-gui.mjs");
+    let gui_entry = resolution.backend_root.join("bin").join("open-video-analyzer-gui.mjs");
     let mut command = Command::new(&resolution.node_bin);
     command
         .arg(&gui_entry)
@@ -427,6 +441,7 @@ pub fn spawn_backend(resolution: RuntimeResolution) -> Result<RunningBackend, (S
         .arg("--snapshot-dir")
         .arg(&resolution.snapshot_dir)
         .current_dir(&resolution.backend_root)
+        .env("OVA_DESKTOP", "1")
         .env("AV1SCOPE_DESKTOP", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -471,7 +486,7 @@ pub fn spawn_backend(resolution: RuntimeResolution) -> Result<RunningBackend, (S
     let job_object = match attach_child_to_job(&child) {
         Ok(job) => Some(job),
         Err(warn) => {
-            eprintln!("av1scope-desktop warning: {warn}");
+            eprintln!("open-video-analyzer-desktop warning: {warn}");
             None
         }
     };
@@ -523,14 +538,33 @@ pub fn spawn_backend(resolution: RuntimeResolution) -> Result<RunningBackend, (S
 
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     let url = loop {
-        if let Ok(found_url) = rx.recv_timeout(Duration::from_millis(150)) {
-            break found_url;
+        match rx.recv_timeout(Duration::from_millis(150)) {
+            Ok(found_url) => break found_url,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                thread::sleep(Duration::from_millis(50));
+                let status_note = child
+                    .try_wait()
+                    .ok()
+                    .flatten()
+                    .map(|s| format!(" ({s})"))
+                    .unwrap_or_default();
+                let _ = child.kill();
+                let _ = child.wait();
+                let tail = collect_stderr(&stderr_ring);
+                return Err((
+                    format!(
+                        "OpenVideoAnalyzer backend closed stdout before reporting listening URL{status_note}."
+                    ),
+                    tail,
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if let Ok(Some(exit_status)) = child.try_wait() {
             thread::sleep(Duration::from_millis(50));
             let tail = collect_stderr(&stderr_ring);
             return Err((
-                format!("AV1Scope backend exited prematurely ({exit_status})."),
+                format!("OpenVideoAnalyzer backend exited prematurely ({exit_status})."),
                 tail,
             ));
         }
@@ -540,7 +574,7 @@ pub fn spawn_backend(resolution: RuntimeResolution) -> Result<RunningBackend, (S
             let tail = collect_stderr(&stderr_ring);
             return Err((
                 format!(
-                    "Timed out after {}s waiting for AV1Scope backend to start.",
+                    "Timed out after {}s waiting for OpenVideoAnalyzer backend to start.",
                     STARTUP_TIMEOUT.as_secs()
                 ),
                 tail,
@@ -548,7 +582,7 @@ pub fn spawn_backend(resolution: RuntimeResolution) -> Result<RunningBackend, (S
         }
     };
 
-    if let Err(health_err) = wait_for_health(&url, deadline) {
+    if let Err(health_err) = wait_for_health(&url, &mut child, deadline) {
         let _ = child.kill();
         let _ = child.wait();
         let tail = collect_stderr(&stderr_ring);
@@ -575,27 +609,27 @@ mod tests {
 
     #[test]
     fn parses_valid_loopback_listening_urls() {
-        let parsed = parse_listening_url("AV1Scope GUI listening on http://127.0.0.1:54321\r\n");
+        let parsed = parse_listening_url("OpenVideoAnalyzer GUI listening on http://127.0.0.1:54321\r\n");
         assert_eq!(
             parsed.as_ref().map(Url::as_str),
             Some("http://127.0.0.1:54321/")
         );
 
-        let ipv6 = parse_listening_url("AV1Scope GUI listening on http://[::1]:4173");
+        let ipv6 = parse_listening_url("OpenVideoAnalyzer GUI listening on http://[::1]:4173");
         assert_eq!(ipv6.as_ref().map(Url::as_str), Some("http://[::1]:4173/"));
     }
 
     #[test]
     fn rejects_non_loopback_or_malformed_urls() {
-        assert!(parse_listening_url("AV1Scope GUI listening on http://192.168.1.5:4173").is_none());
-        assert!(parse_listening_url("AV1Scope GUI listening on https://example.com:443").is_none());
-        assert!(parse_listening_url("AV1Scope GUI listening on http://127.0.0.1").is_none());
+        assert!(parse_listening_url("OpenVideoAnalyzer GUI listening on http://192.168.1.5:4173").is_none());
+        assert!(parse_listening_url("OpenVideoAnalyzer GUI listening on https://example.com:443").is_none());
+        assert!(parse_listening_url("OpenVideoAnalyzer GUI listening on http://127.0.0.1").is_none());
         assert!(parse_listening_url("unrelated stdout line").is_none());
     }
 
     #[test]
     fn prepends_bundled_directories_before_existing_path() {
-        let bundled = PathBuf::from("/opt/av1scope/ffmpeg/bin");
+        let bundled = PathBuf::from("/opt/ova/ffmpeg/bin");
         let existing = env::join_paths([PathBuf::from("/usr/bin")]).unwrap();
         let combined = build_child_path(std::slice::from_ref(&bundled), Some(&existing)).unwrap();
         let parts: Vec<PathBuf> = env::split_paths(&combined).collect();
@@ -606,7 +640,7 @@ mod tests {
     #[test]
     fn prefers_bundled_node_and_ffmpeg_when_present() {
         let unique = format!(
-            "av1scope-desktop-test-{}",
+            "open-video-analyzer-desktop-test-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -621,7 +655,7 @@ mod tests {
         fs::create_dir_all(backend_dir.join("bin")).unwrap();
         fs::create_dir_all(backend_dir.join("src")).unwrap();
         fs::create_dir_all(backend_dir.join("public")).unwrap();
-        fs::write(backend_dir.join("bin").join("av1scope-gui.mjs"), "").unwrap();
+        fs::write(backend_dir.join("bin").join("open-video-analyzer-gui.mjs"), "").unwrap();
         fs::write(backend_dir.join("src").join("gui-server.js"), "").unwrap();
         fs::write(backend_dir.join("public").join("index.html"), "").unwrap();
 
