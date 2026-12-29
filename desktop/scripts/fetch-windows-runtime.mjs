@@ -67,8 +67,16 @@ async function downloadFile(url, destination) {
 
 function extractZip(zipPath, targetDir) {
   if (process.platform === "win32") {
-    const result = spawnSync(
-      "powershell.exe",
+    // Windows 10/11/Server ships bsdtar in System32, which extracts .zip
+    // cleanly without PowerShell 5.1 / 7 module conflicts.
+    const tarResult = spawnSync("tar.exe", ["-xf", zipPath, "-C", targetDir], {
+      stdio: "inherit",
+    });
+    if (tarResult.status === 0) {
+      return;
+    }
+    const pwshResult = spawnSync(
+      "pwsh",
       [
         "-NoProfile",
         "-NonInteractive",
@@ -77,8 +85,10 @@ function extractZip(zipPath, targetDir) {
       ],
       { stdio: "inherit" },
     );
-    if (result.status !== 0) {
-      throw new Error(`PowerShell Expand-Archive failed with code ${result.status}`);
+    if (pwshResult.status !== 0) {
+      throw new Error(
+        `Zip extraction failed (tar=${tarResult.status}, pwsh=${pwshResult.status})`,
+      );
     }
     return;
   }
