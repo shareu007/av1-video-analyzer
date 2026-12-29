@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { File } from "node:buffer";
 import { webcrypto } from "node:crypto";
 import vm from "node:vm";
@@ -852,3 +852,18 @@ test("late hidden-picture previews cannot overwrite a newer selection and unmapp
   assert.match(viewport.innerHTML, /id="preview-picture"/);
   for (const preview of app.state.previews.values()) URL.revokeObjectURL(preview.url);
 });
+
+test("public UI templates avoid inline style attributes blocked by CSP style-src 'self'", async () => {
+  const directory = new URL("../public/", import.meta.url);
+  for (const file of await readdir(directory)) {
+    if (!/\.(html|js)$/.test(file)) continue;
+    const source = await readFile(new URL(file, directory), "utf8");
+    const nonCommentLines = source.split("\n").filter((line) => !line.trimStart().startsWith("//"));
+    assert.doesNotMatch(
+      nonCommentLines.join("\n"),
+      /\bstyle\s*=\s*["']/,
+      `${file} contains an inline HTML style attribute that CSP style-src 'self' will block; use CSSOM via applyDataStyles instead`,
+    );
+  }
+});
+

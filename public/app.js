@@ -268,6 +268,36 @@ function formatRange(range) {
   return `0x${range.start.toString(16).padStart(8, "0")} · ${range.length} B`;
 }
 
+// CSP uses `style-src 'self'`, which blocks HTML `style="..."` attributes in
+// innerHTML templates. Apply dynamic layout/chart custom properties via CSSOM.
+function applyDataStyles(root) {
+  if (!root?.querySelectorAll) return;
+  for (const el of root.querySelectorAll("[data-css-bar-px]")) {
+    el.style?.setProperty?.("--bar-px", el.dataset.cssBarPx);
+  }
+  for (const el of root.querySelectorAll("[data-css-height]")) {
+    el.style?.setProperty?.("--height", el.dataset.cssHeight);
+  }
+  for (const el of root.querySelectorAll("[data-css-bar]")) {
+    el.style?.setProperty?.("--bar", el.dataset.cssBar);
+  }
+  for (const el of root.querySelectorAll("[data-css-wipe]")) {
+    el.style?.setProperty?.("--wipe", el.dataset.cssWipe);
+  }
+  for (const el of root.querySelectorAll("[data-css-mv-color]")) {
+    el.style?.setProperty?.("--mv-color", el.dataset.cssMvColor);
+  }
+  for (const el of root.querySelectorAll("[data-css-thumb]")) {
+    el.style?.setProperty?.("--thumb", `url("${el.dataset.cssThumb}")`);
+  }
+  for (const el of root.querySelectorAll("[data-css-width]")) {
+    if (el.style) el.style.width = el.dataset.cssWidth;
+  }
+  for (const el of root.querySelectorAll("[data-css-margin-left]")) {
+    if (el.style) el.style.marginLeft = el.dataset.cssMarginLeft;
+  }
+}
+
 function setBusy(active, filename = "", operationKey = null) {
   elements.busyFilename.textContent = filename;
   elements.busyOverlay.hidden = !active;
@@ -1551,10 +1581,11 @@ function renderTimeline() {
       const bitrate = point?.bitrateBitsPerSecond === null || point?.bitrateBitsPerSecond === undefined
         ? "" : ` · ${formatBitrate(point.bitrateBitsPerSecond)}`;
       const thumb = frameThumbnailUrl(frame);
-      const thumbStyle = thumb ? ` style="--thumb:url(&quot;${escapeHtml(thumb)}&quot;)"` : "";
-      return `<button type="button" class="frame-card ${thumb ? "has-thumb" : ""} ${active ? "active" : ""} ${targets.some((target) => target.frameId === frame.frameId) ? "is-reference" : ""} ${referenceTone ? `reference-${referenceTone}` : ""} ${hasDiagnostic ? "error" : ""} ${point?.keyframe ? "keyframe" : ""}" data-frame-id="${frame.frameId}" aria-pressed="${active}" tabindex="${active ? 0 : -1}"${thumbStyle} title="${escapeHtml(`Packet F${frame.decodeIndex} · PTS ${frame.timestamp}${timing} · ${relation}${bitrate}${packetPictures.length > 1 ? ` · ${packetPictures.length} coded pictures` : ""}${hasDiagnostic ? " · Issues found" : ""}`)}"><b>${frame.decodeIndex} · ${escapeHtml(frameType)}</b><span>${formatBytes(frame.declaredSize)}${picTag}${hasDiagnostic ? " · !" : ""}</span></button>`;
+      const thumbAttr = thumb ? ` data-css-thumb="${escapeHtml(thumb)}"` : "";
+      return `<button type="button" class="frame-card ${thumb ? "has-thumb" : ""} ${active ? "active" : ""} ${targets.some((target) => target.frameId === frame.frameId) ? "is-reference" : ""} ${referenceTone ? `reference-${referenceTone}` : ""} ${hasDiagnostic ? "error" : ""} ${point?.keyframe ? "keyframe" : ""}" data-frame-id="${frame.frameId}" aria-pressed="${active}" tabindex="${active ? 0 : -1}"${thumbAttr} title="${escapeHtml(`Packet F${frame.decodeIndex} · PTS ${frame.timestamp}${timing} · ${relation}${bitrate}${packetPictures.length > 1 ? ` · ${packetPictures.length} coded pictures` : ""}${hasDiagnostic ? " · Issues found" : ""}`)}"><b>${frame.decodeIndex} · ${escapeHtml(frameType)}</b><span>${formatBytes(frame.declaredSize)}${picTag}${hasDiagnostic ? " · !" : ""}</span></button>`;
     })
     .join("")}</div><svg class="timeline-reference-arcs" preserveAspectRatio="none" aria-label="Reference candidate packets"></svg></div>`;
+  applyDataStyles(elements.timeline);
   elements.timeline.querySelectorAll("[data-frame-id]").forEach((button) => {
     button.addEventListener("click", () => selectFrame(Number(button.dataset.frameId)));
   });
@@ -2070,7 +2101,7 @@ function renderOverview(obu) {
       : state.frameChartMetric === "duration"
         ? formatDuration(point.durationSeconds)
         : formatBytes(point.sizeBytes);
-    return `<button type="button" data-overview-frame="${point.frameId}" class="chart-bar ${point.keyframe ? "keyframe" : ""} ${point.frameId === state.selectedFrameId ? "active" : ""}" style="--bar-px:${barPx}px;--height:${height.toFixed(1)}%" title="Packet F${point.frameId} · ${point.frameType ?? "UNKNOWN"} · ${valueLabel} · GOP ${point.gopIndex ?? "—"}"><span class="chart-bar-track"><i></i></span><span>${point.frameId}</span></button>`;
+    return `<button type="button" data-overview-frame="${point.frameId}" class="chart-bar ${point.keyframe ? "keyframe" : ""} ${point.frameId === state.selectedFrameId ? "active" : ""}" data-css-bar-px="${barPx}px" data-css-height="${height.toFixed(1)}%" title="Packet F${point.frameId} · ${point.frameType ?? "UNKNOWN"} · ${valueLabel} · GOP ${point.gopIndex ?? "—"}"><span class="chart-bar-track"><i></i></span><span>${point.frameId}</span></button>`;
   }).join("")}</div></div></section>` : "";
   const demux = state.report.provenance?.demux;
   const demuxImplementation = typeof demux === "string"
@@ -2093,7 +2124,7 @@ function renderOverview(obu) {
   return `<div class="overview">${frameChart}${rateControlCard}${typeLegend}${renderFrameStatisticsSummary(statistics)}<details class="analysis-disclosure"><summary>Engine and provenance</summary>${provenance}</details>${state.snapshotId ? `<details class="analysis-disclosure"><summary>Snapshots and advanced queries</summary>${renderSnapshotStore()}</details>` : ""}<details class="analysis-disclosure"><summary>OBU byte distribution</summary><section class="analysis-card"><header><h3>OBU byte map</h3><span>${formatBytes(total)}</span></header>${state.report.obus.map((record) => {
     const width = Math.max(.3, (record.byteRange.length / total) * 100);
     const active = record.obuId === obu?.obuId;
-    return `<div class="range-bar ${active ? "active" : ""}"><label>OBU ${record.obuId} · ${escapeHtml(record.type.name)}</label><div class="range-track"><div class="range-fill" style="width:${width}%;margin-left:${(record.byteRange.start / total) * 100}%"></div></div><output>${record.byteRange.length} B</output></div>`;
+    return `<div class="range-bar ${active ? "active" : ""}"><label>OBU ${record.obuId} · ${escapeHtml(record.type.name)}</label><div class="range-track"><div class="range-fill" data-css-width="${width}%" data-css-margin-left="${(record.byteRange.start / total) * 100}%"></div></div><output>${record.byteRange.length} B</output></div>`;
   }).join("")}</section></details></div>`;
 }
 
@@ -2731,6 +2762,7 @@ function renderViewport(obu, node) {
     elements.viewportContent.innerHTML = state.view === "hex"
       ? obu ? renderHex(obu, node) : `<div class="panel-empty"><p>Select OBU to inspect bytes</p></div>`
       : renderOverview(obu);
+    applyDataStyles(elements.viewportContent);
   }
   const tabs = [
     [elements.hexTab, "hex"],
@@ -2840,8 +2872,9 @@ async function renderComparison() {
       return;
     }
     const maxCount = Math.max(...value.differenceHistogram, 1);
-    const bars = value.differenceHistogram.map((count, difference) => `<i style="--height:${Math.max(.5, count / maxCount * 100)}%" title="|ΔY|=${difference}: ${count}"></i>`).join("");
-    elements.viewportContent.innerHTML = `<div class="compare-view"><div class="compare-heading"><div><span>REFERENCE</span><b>${escapeHtml(state.file.name)}</b></div><strong>Frame ${frameId}</strong><div><span>CANDIDATE</span><b>${escapeHtml(state.comparison.file.name)}</b></div></div><section class="wipe-card"><div class="wipe-stage"><img src="${previews.referenceUrl}" alt="Reference Frame ${frameId}"><div class="wipe-candidate" style="--wipe:50%"><img src="${previews.candidateUrl}" alt="Candidate Frame ${frameId}"></div><span class="wipe-line" style="--wipe:50%"></span></div><label>Wipe position <input id="wipe-slider" type="range" min="0" max="100" value="50"></label></section><section class="metric-grid compare-metrics"><div class="metric"><span>Y-PSNR</span><b>${value.psnr === null ? "∞" : value.psnr.toFixed(3)} dB</b></div><div class="metric"><span>Global SSIM</span><b>${value.ssim.toFixed(6)}</b></div><div class="metric"><span>MAE</span><b>${value.mae.toFixed(4)}</b></div><div class="metric"><span>Max |ΔY|</span><b>${value.maximumAbsoluteError}</b></div></section><section class="analysis-card"><header><h3>Absolute luma difference</h3><span>${value.identical ? "Identical pixels" : `${value.pixelCount} pixels`}</span></header><div class="difference-histogram">${bars}</div><div class="difference-axis"><span>0</span><span>64</span><span>128</span><span>192</span><span>255</span></div></section><p class="metric-note">SSIM uses global frame statistics. Record the metric version and color/bit-depth conversion settings for formal reports.</p></div>`;
+    const bars = value.differenceHistogram.map((count, difference) => `<i data-css-height="${Math.max(.5, count / maxCount * 100)}%" title="|ΔY|=${difference}: ${count}"></i>`).join("");
+    elements.viewportContent.innerHTML = `<div class="compare-view"><div class="compare-heading"><div><span>REFERENCE</span><b>${escapeHtml(state.file.name)}</b></div><strong>Frame ${frameId}</strong><div><span>CANDIDATE</span><b>${escapeHtml(state.comparison.file.name)}</b></div></div><section class="wipe-card"><div class="wipe-stage"><img src="${previews.referenceUrl}" alt="Reference Frame ${frameId}"><div class="wipe-candidate" data-css-wipe="50%"><img src="${previews.candidateUrl}" alt="Candidate Frame ${frameId}"></div><span class="wipe-line" data-css-wipe="50%"></span></div><label>Wipe position <input id="wipe-slider" type="range" min="0" max="100" value="50"></label></section><section class="metric-grid compare-metrics"><div class="metric"><span>Y-PSNR</span><b>${value.psnr === null ? "∞" : value.psnr.toFixed(3)} dB</b></div><div class="metric"><span>Global SSIM</span><b>${value.ssim.toFixed(6)}</b></div><div class="metric"><span>MAE</span><b>${value.mae.toFixed(4)}</b></div><div class="metric"><span>Max |ΔY|</span><b>${value.maximumAbsoluteError}</b></div></section><section class="analysis-card"><header><h3>Absolute luma difference</h3><span>${value.identical ? "Identical pixels" : `${value.pixelCount} pixels`}</span></header><div class="difference-histogram">${bars}</div><div class="difference-axis"><span>0</span><span>64</span><span>128</span><span>192</span><span>255</span></div></section><p class="metric-note">SSIM uses global frame statistics. Record the metric version and color/bit-depth conversion settings for formal reports.</p></div>`;
+    applyDataStyles(elements.viewportContent);
     elements.viewportContent.querySelector("#wipe-slider").addEventListener("input", (event) => {
       const wipe = `${event.target.value}%`;
       elements.viewportContent.querySelector(".wipe-candidate").style.setProperty("--wipe", wipe);
@@ -2921,7 +2954,7 @@ function formatPercent(value) {
 
 function renderBlockDistribution(title, distribution, maximumItems = 8) {
   const items = distribution.items.slice(0, maximumItems);
-  const rows = items.map((item) => `<div class="block-stat-row" title="${escapeHtml(`${item.count} records · ${formatPercent(item.areaRatio)} of known record-area`)}"><span>${escapeHtml(item.label)}</span><i><b style="--bar:${Math.max(1, (item.areaRatio ?? 0) * 100)}%"></b></i><output>${item.count.toLocaleString()} · ${formatPercent(item.areaRatio)}</output></div>`).join("");
+  const rows = items.map((item) => `<div class="block-stat-row" title="${escapeHtml(`${item.count} records · ${formatPercent(item.areaRatio)} of known record-area`)}"><span>${escapeHtml(item.label)}</span><i><b data-css-bar="${Math.max(1, (item.areaRatio ?? 0) * 100)}%"></b></i><output>${item.count.toLocaleString()} · ${formatPercent(item.areaRatio)}</output></div>`).join("");
   const truncated = distribution.items.length > maximumItems
     ? `<small>Top ${maximumItems} / ${distribution.items.length} values</small>` : "";
   return `<section class="block-stat-card"><header><h4>${escapeHtml(title)}</h4><span>known ${distribution.knownCount.toLocaleString()} · missing ${distribution.missingCount.toLocaleString()}</span></header>${rows || `<div class="block-stat-empty">No produced values</div>`}${truncated}</section>`;
@@ -2935,7 +2968,7 @@ function renderBlockStatisticsPanel(statistics, motionLegend = "") {
   const qindex = statistics.qindex;
   const coefficients = statistics.coefficients;
   const qMaximum = Math.max(...statistics.qindexHistogram.bins.map(({ area }) => area), 1);
-  const qHistogram = statistics.qindexHistogram.bins.map((bin) => `<i style="--height:${Math.max(bin.area ? 3 : 0, bin.area / qMaximum * 100)}%" title="Q ${bin.minimum}–${bin.maximum}: ${bin.count} records · ${formatPercent(bin.areaRatio)} known record-area"><b></b><span>${bin.minimum}</span></i>`).join("");
+  const qHistogram = statistics.qindexHistogram.bins.map((bin) => `<i data-css-height="${Math.max(bin.area ? 3 : 0, bin.area / qMaximum * 100)}%" title="Q ${bin.minimum}–${bin.maximum}: ${bin.count} records · ${formatPercent(bin.areaRatio)} known record-area"><b></b><span>${bin.minimum}</span></i>`).join("");
   return `<details class="block-statistics-panel"><summary><span>Block statistics · luma</span><small>Coverage, QIndex and coding distribution</small></summary>
     <div class="block-stat-metrics">
       <div><span>Luma records</span><b>${statistics.lumaRecordCount.toLocaleString()}</b><small>${statistics.nonLumaRecordCount.toLocaleString()} non-luma excluded</small></div>
@@ -3028,7 +3061,7 @@ async function renderFramePreview() {
       <label>Min magnitude <select id="mv-minimum" ${hasMotionVectors ? "" : "disabled"}>${[0, 0.25, 0.5, 1, 2, 4].map((value) => `<option value="${value}" ${state.motionVectorMinimumMagnitude === value ? "selected" : ""}>${value} px</option>`).join("")}</select></label>
     </div></details>` : "";
     const motionReferences = motionSummary ? Object.entries(motionSummary.referenceSlotCounts)
-      .map(([slot, count], index) => `<span><i style="--mv-color:${motionVectorColorCss(Number(slot), index)}"></i>Ref ${slot} <b>${count}</b></span>`).join("") : "";
+      .map(([slot, count], index) => `<span><i data-css-mv-color="${motionVectorColorCss(Number(slot), index)}"></i>Ref ${slot} <b>${count}</b></span>`).join("") : "";
     const motionLegend = hasBlocks && motionFeatureAvailable ? `<div class="motion-vector-summary"><div><span>MV <b>${motionSummary.vectorCount}</b></span><span>Compound <b>${motionSummary.compoundBlockCount}</b></span><span>Zero <b>${motionSummary.zeroVectorCount}</b></span><span>Mean <b>${formatMotionPixels(motionSummary.meanMagnitudePixels)}</b></span><span>Max <b>${formatMotionPixels(motionSummary.maximumMagnitudePixels)}</b></span>${motionSummary.unknownPrecisionCount ? `<span class="warning">Unknown precision <b>${motionSummary.unknownPrecisionCount}</b></span>` : ""}</div><div class="motion-reference-legend">${motionReferences || "No reference slots"}</div></div>` : "";
     const blockStatisticsPanel = blockStatistics ? renderBlockStatisticsPanel(blockStatistics, motionLegend) : "";
     const visibleBlockCount = blockStatistics?.filterCounts[state.blockVisibilityFilter] ?? 0;
@@ -3042,6 +3075,7 @@ async function renderFramePreview() {
           : "No new block records for this frame. Select another frame to inspect coding blocks."
         : "Block inspection is disabled. Configure libaom inspection and reopen the stream, or import block data from Tools.";
     elements.viewportContent.innerHTML = `<div class="frame-preview">${pictureControls}<div class="preview-scroll"><div class="preview-stage"><img src="${cached.url}" alt="${escapeHtml(target.label)} decoded preview">${grid}${blocks}</div></div><div class="preview-caption"><span>${width}×${height}</span><label class="overlay-toggle"><input id="sb-grid-toggle" type="checkbox" ${state.showSuperblockGrid ? "checked" : ""}> ${sbSize}×${sbSize} SB grid</label></div>${layerControls}<div class="overlay-note">${hasBlocks ? `<span id="block-visible-count">${visibleBlockCount}</span> / ${frameOverlay.blocks.length} blocks visible` : escapeHtml(noBlocksMessage)}</div>${blockStatisticsPanel}</div>`;
+    applyDataStyles(elements.viewportContent);
     bindPictureControl();
     const stage = elements.viewportContent.querySelector(".preview-stage");
     stage.style.aspectRatio = `${width} / ${height}`;
@@ -3479,8 +3513,9 @@ async function renderLumaStats(frameId) {
   if (record.status !== "ready") return;
   const stats = record.value;
   const maxCount = Math.max(...stats.histogram, 1);
-  const bars = stats.histogram.map((count, value) => `<i style="--height:${Math.max(.5, count / maxCount * 100)}%" title="Y=${value}: ${count}"></i>`).join("");
+  const bars = stats.histogram.map((count, value) => `<i data-css-height="${Math.max(.5, count / maxCount * 100)}%" title="Y=${value}: ${count}"></i>`).join("");
   root.insertAdjacentHTML("beforeend", `<section class="luma-panel"><header><b>Luma histogram</b><span>min ${stats.minimum} · max ${stats.maximum} · mean ${stats.mean.toFixed(2)} · σ ${stats.standardDeviation.toFixed(2)}</span></header><div class="luma-histogram">${bars}</div></section>`);
+  applyDataStyles(root);
 }
 
 function propertyRows(entries) {
