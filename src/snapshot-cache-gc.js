@@ -10,7 +10,7 @@ import {
 import { readSnapshotManifest } from "./snapshot-store.js";
 
 export const SNAPSHOT_CACHE_GC_SCHEMA_VERSION = 1;
-export const SNAPSHOT_CACHE_GC_KIND = "av1scope-snapshot-cache-gc-plan";
+export const SNAPSHOT_CACHE_GC_KIND = "ova-snapshot-cache-gc-plan";
 export const DEFAULT_CACHE_GC_MINIMUM_AGE_MS = 60 * 60 * 1_000;
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
@@ -89,7 +89,7 @@ function hasValidIndexEntries(entries) {
 }
 
 function isCurrentIndex(index, parentSnapshotId, indexId, storeRevision) {
-  return index?.schemaVersion === 1 && index.kind === "av1scope-derived-syntax-index" &&
+  return index?.schemaVersion === 1 && index.kind === "ova-derived-syntax-index" &&
     index.parentSnapshotId === parentSnapshotId && index.indexId === indexId &&
     index.storeRevision === storeRevision && hasValidIndexEntries(index.entries) &&
     sha256(stringifyCanonical(indexPayload(index))) === indexId;

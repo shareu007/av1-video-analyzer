@@ -254,10 +254,8 @@ pub struct BlockChunkV1 {
     pub final_chunk: u32,
 }
 
-pub type BlockChunkFnV1 = unsafe extern "C" fn(
-    user_data: *mut c_void,
-    chunk: *const BlockChunkV1,
-) -> StatusCodeV1;
+pub type BlockChunkFnV1 =
+    unsafe extern "C" fn(user_data: *mut c_void, chunk: *const BlockChunkV1) -> StatusCodeV1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -283,10 +281,8 @@ pub struct BlockChunkV2 {
     pub final_chunk: u32,
 }
 
-pub type BlockChunkFnV2 = unsafe extern "C" fn(
-    user_data: *mut c_void,
-    chunk: *const BlockChunkV2,
-) -> StatusCodeV1;
+pub type BlockChunkFnV2 =
+    unsafe extern "C" fn(user_data: *mut c_void, chunk: *const BlockChunkV2) -> StatusCodeV1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -312,8 +308,7 @@ pub struct Inspector {
     _private: [u8; 0],
 }
 
-pub type DemuxAdapterInfoFnV1 =
-    unsafe extern "C" fn(out_info: *mut AdapterInfoV1) -> StatusCodeV1;
+pub type DemuxAdapterInfoFnV1 = unsafe extern "C" fn(out_info: *mut AdapterInfoV1) -> StatusCodeV1;
 pub type DemuxOpenFnV1 = unsafe extern "C" fn(
     source: *const DemuxSourceV1,
     options: *const DemuxOptionsV1,
@@ -335,66 +330,64 @@ pub type DemuxNextSampleFnV1 = unsafe extern "C" fn(
 pub type DemuxCloseFnV1 = unsafe extern "C" fn(demux: *mut Demux);
 
 unsafe extern "C" {
-    pub fn av1scope_demux_adapter_info_v1(out_info: *mut AdapterInfoV1) -> StatusCodeV1;
-    pub fn av1scope_demux_open_v1(
+    pub fn ova_demux_adapter_info_v1(out_info: *mut AdapterInfoV1) -> StatusCodeV1;
+    pub fn ova_demux_open_v1(
         source: *const DemuxSourceV1,
         options: *const DemuxOptionsV1,
         call: *const CallContextV1,
         out_demux: *mut *mut Demux,
         out_diagnostic: *mut DiagnosticV1,
     ) -> StatusCodeV1;
-    pub fn av1scope_demux_stream_info_v1(
+    pub fn ova_demux_stream_info_v1(
         demux: *mut Demux,
         out_stream: *mut StreamInfoV1,
         out_diagnostic: *mut DiagnosticV1,
     ) -> StatusCodeV1;
-    pub fn av1scope_demux_next_sample_v1(
+    pub fn ova_demux_next_sample_v1(
         demux: *mut Demux,
         call: *const CallContextV1,
         out_sample: *mut SampleV1,
         out_diagnostic: *mut DiagnosticV1,
     ) -> StatusCodeV1;
-    pub fn av1scope_demux_close_v1(demux: *mut Demux);
+    pub fn ova_demux_close_v1(demux: *mut Demux);
 
-    pub fn av1scope_inspection_adapter_info_v1(
-        out_info: *mut AdapterInfoV1,
-    ) -> StatusCodeV1;
-    pub fn av1scope_inspector_create_v1(
+    pub fn ova_inspection_adapter_info_v1(out_info: *mut AdapterInfoV1) -> StatusCodeV1;
+    pub fn ova_inspector_create_v1(
         options: *const InspectionOptionsV1,
         out_inspector: *mut *mut Inspector,
         out_diagnostic: *mut DiagnosticV1,
     ) -> StatusCodeV1;
-    pub fn av1scope_inspector_decode_frame_v1(
+    pub fn ova_inspector_decode_frame_v1(
         inspector: *mut Inspector,
         frame_id: u64,
         sample: BytesV1,
         call: *const CallContextV1,
         out_diagnostic: *mut DiagnosticV1,
     ) -> StatusCodeV1;
-    pub fn av1scope_inspector_flush_v1(
+    pub fn ova_inspector_flush_v1(
         inspector: *mut Inspector,
         call: *const CallContextV1,
         out_diagnostic: *mut DiagnosticV1,
     ) -> StatusCodeV1;
-    pub fn av1scope_inspector_destroy_v1(inspector: *mut Inspector);
-    pub fn av1scope_inspector_create_v2(
+    pub fn ova_inspector_destroy_v1(inspector: *mut Inspector);
+    pub fn ova_inspector_create_v2(
         options: *const InspectionOptionsV2,
         out_inspector: *mut *mut Inspector,
         out_diagnostic: *mut DiagnosticV1,
     ) -> StatusCodeV1;
-    pub fn av1scope_inspector_decode_frame_v2(
+    pub fn ova_inspector_decode_frame_v2(
         inspector: *mut Inspector,
         frame_id: u64,
         sample: BytesV1,
         call: *const CallContextV1,
         out_diagnostic: *mut DiagnosticV1,
     ) -> StatusCodeV1;
-    pub fn av1scope_inspector_flush_v2(
+    pub fn ova_inspector_flush_v2(
         inspector: *mut Inspector,
         call: *const CallContextV1,
         out_diagnostic: *mut DiagnosticV1,
     ) -> StatusCodeV1;
-    pub fn av1scope_inspector_destroy_v2(inspector: *mut Inspector);
+    pub fn ova_inspector_destroy_v2(inspector: *mut Inspector);
 }
 
 #[cfg(test)]

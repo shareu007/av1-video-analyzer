@@ -31,7 +31,7 @@
 
 ## 响应与顺序
 
-响应 kind 为 `av1scope-snapshot-query-page`。每个结果包含物理 `sourceOffset` 和完整/投影后的 `record`。扫描顺序始终等于不可变 Snapshot collection 顺序，不按值重新排序。
+响应 kind 为 `ova-snapshot-query-page`。每个结果包含物理 `sourceOffset` 和完整/投影后的 `record`。扫描顺序始终等于不可变 Snapshot collection 顺序，不按值重新排序。
 
 `queryId` 是 `{collection,filter,projection}` 规范化 JSON 的 SHA-256。`nextPageToken` 绑定 schema、snapshot ID、query ID 和下一条匹配记录 offset；token 自身带摘要并采用 canonical base64url。更改 filter/projection/collection、套用到另一 Snapshot、篡改或使用越界 token 必须拒绝。`nextPageToken=null` 表示已扫描到集合末尾。
 
@@ -44,7 +44,7 @@ HTTP 扫描接受客户端取消并有 10 秒 deadline，分别返回 `SNAPSHOT_
 ## 接口
 
 ```bash
-av1scope query SNAPSHOT_ID --snapshot-dir ./snapshots \
+ova query SNAPSHOT_ID --snapshot-dir ./snapshots \
   --collection obus \
   --filter '{"path":"type.code","op":"eq","value":6}' \
   --projection 'obuId,frameId,type.name' --limit 100

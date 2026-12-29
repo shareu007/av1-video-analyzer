@@ -37,15 +37,19 @@ export async function createIvfFileSnapshotInput(
   }
   throwIfFileIndexCancelled(signal);
   const preflightHandle = await open(inputPath, "r");
-  const metadata = await preflightHandle.stat();
-  const sourceSize = metadata.size;
-  if (!Number.isSafeInteger(sourceSize)) {
+  let sourceSize;
+  let fileHeader;
+  try {
+    const metadata = await preflightHandle.stat();
+    sourceSize = metadata.size;
+    if (!Number.isSafeInteger(sourceSize)) {
+      throw new RangeError("input file size exceeds the safe integer range");
+    }
+    const preflightReader = new FileReadWindow(preflightHandle, sourceSize, { signal });
+    fileHeader = Buffer.from(await preflightReader.read(0, Math.min(IVF_HEADER_LENGTH, sourceSize)));
+  } finally {
     await preflightHandle.close();
-    throw new RangeError("input file size exceeds the safe integer range");
   }
-  const preflightReader = new FileReadWindow(preflightHandle, sourceSize, { signal });
-  const fileHeader = Buffer.from(await preflightReader.read(0, Math.min(IVF_HEADER_LENGTH, sourceSize)));
-  await preflightHandle.close();
   const sourceFingerprint = await computeSourceFingerprint(inputPath);
   throwIfFileIndexCancelled(signal);
   if (fileHeader.length < 4 || fileHeader.toString("ascii", 0, 4) !== "DKIF") {

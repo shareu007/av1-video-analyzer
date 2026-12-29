@@ -14,10 +14,10 @@ import {
 } from "../src/native-inspection-worker.js";
 
 const projectDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const releaseManifestPath = process.env.AV1SCOPE_LIBAOM_BUILD_MANIFEST;
+const releaseManifestPath = (process.env.OVA_LIBAOM_BUILD_MANIFEST ?? process.env.AV1SCOPE_LIBAOM_BUILD_MANIFEST);
 if (!releaseManifestPath) {
-  if (process.env.AV1SCOPE_REQUIRE_LIBAOM_PRODUCER === "1") {
-    assert.fail("libaom crash replay gate requires AV1SCOPE_LIBAOM_BUILD_MANIFEST");
+  if ((process.env.OVA_REQUIRE_LIBAOM_PRODUCER ?? process.env.AV1SCOPE_REQUIRE_LIBAOM_PRODUCER) === "1") {
+    assert.fail("libaom crash replay gate requires OVA_LIBAOM_BUILD_MANIFEST");
   }
   process.stdout.write("libaom crash replay blocked: release manifest not configured\n");
   process.exit(0);
@@ -34,16 +34,16 @@ assert.ok(
   "inspection worker escapes the release bundle",
 );
 const crashHelper = path.resolve(
-  process.env.AV1SCOPE_CRASH_INTAKE_HELPER
+  (process.env.OVA_CRASH_INTAKE_HELPER ?? process.env.AV1SCOPE_CRASH_INTAKE_HELPER)
     ?? path.join(releaseRoot, process.platform === "win32"
-      ? "av1scope_crash_after_stdin.exe" : "av1scope_crash_after_stdin"),
+      ? "ova_crash_after_stdin.exe" : "ova_crash_after_stdin"),
 );
 assert.ok(
   crashHelper.startsWith(`${releaseRoot}${path.sep}`),
   "crash intake helper escapes the release bundle",
 );
 const goldenManifestPath = path.resolve(
-  process.env.AV1SCOPE_LIBAOM_BLOCK_GOLDEN_MANIFEST
+  (process.env.OVA_LIBAOM_BLOCK_GOLDEN_MANIFEST ?? process.env.AV1SCOPE_LIBAOM_BLOCK_GOLDEN_MANIFEST)
     ?? path.join(projectDirectory, "test/fixtures/libaom-v3.12.1/manifest.json"),
 );
 const goldenRoot = path.dirname(goldenManifestPath);
@@ -76,7 +76,7 @@ const baseline = await inspectReportFramesInNativeWorker(input, report, { execut
 assert.equal(baseline.provenance.build, release.buildId, "baseline build mismatch");
 assert.equal(baseline.provenance.workerRecovery, undefined);
 
-const temporary = await mkdtemp(path.join(os.tmpdir(), "av1scope-libaom-crash-replay-"));
+const temporary = await mkdtemp(path.join(os.tmpdir(), "ova-libaom-crash-replay-"));
 try {
   const marker = path.join(temporary, "first-request.bin");
   let attempts = 0;

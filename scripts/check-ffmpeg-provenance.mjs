@@ -47,11 +47,11 @@ async function resolveLibraryFile(fileStem, libdir) {
   }
 }
 
-const releaseRequired = process.env.AV1SCOPE_REQUIRE_DISTRIBUTION_ELIGIBLE === "1";
+const releaseRequired = (process.env.OVA_REQUIRE_DISTRIBUTION_ELIGIBLE ?? process.env.AV1SCOPE_REQUIRE_DISTRIBUTION_ELIGIBLE) === "1";
 const defaultManifest = path.join(
   PROJECT_ROOT, "build", "ffmpeg-v7.1.5-release", "ffmpeg-build-manifest.json",
 );
-let releaseManifest = process.env.AV1SCOPE_FFMPEG_BUILD_MANIFEST ?? null;
+let releaseManifest = (process.env.OVA_FFMPEG_BUILD_MANIFEST ?? process.env.AV1SCOPE_FFMPEG_BUILD_MANIFEST) ?? null;
 if (releaseManifest === null && releaseRequired && await exists(defaultManifest)) {
   releaseManifest = defaultManifest;
 }
@@ -70,14 +70,14 @@ if (releaseManifest !== null) {
 }
 if (releaseRequired) {
   assert.fail(
-    "FFmpeg release policy blocked: set AV1SCOPE_FFMPEG_BUILD_MANIFEST or build the default release bundle",
+    "FFmpeg release policy blocked: set OVA_FFMPEG_BUILD_MANIFEST or build the default release bundle",
   );
 }
 
 const policy = JSON.parse(await readFile(
   path.join(PROJECT_ROOT, "native", "ffmpeg-distribution-policy-v1.json"), "utf8",
 ));
-assert.equal(policy.schemaVersion, "av1scope.ffmpeg-distribution-policy.v1");
+assert.equal(policy.schemaVersion, "ova.ffmpeg-distribution-policy.v1");
 assert.deepEqual(policy.requiredLibraries, [
   "libavcodec", "libavfilter", "libavformat", "libavutil", "libswscale", "zlib",
 ]);
@@ -127,7 +127,7 @@ assert.ok(runtimeVersion, "FFmpeg runtime version missing");
 assert.ok(compilerIdentity, "FFmpeg compiler identity missing");
 
 const report = {
-  schemaVersion: "av1scope.ffmpeg-development-provenance.v1",
+  schemaVersion: "ova.ffmpeg-development-provenance.v1",
   runtimeVersion,
   compilerIdentity,
   configureFlags,

@@ -10,7 +10,7 @@
 
 ## 用户路径
 
-普通文件可运行 `av1scope analyze input.ivf --snapshot-dir ./snapshots` 保存完整报告；大文件运行 `av1scope index input.mp4 --snapshot-dir ./snapshots` 流式提交结构索引，再以 GUI `--snapshot-dir` 和“打开快照”按 ID 分页浏览。需要查看 deferred syntax 时，由用户绑定大小/指纹一致的原文件，再点击 OBU 执行有界按需检查。GUI 返回派生 ID并支持重放/导出；CLI `replay-derived` 验证父绑定与内容摘要后导出。
+普通文件可运行 `ova analyze input.ivf --snapshot-dir ./snapshots` 保存完整报告；大文件运行 `ova index input.mp4 --snapshot-dir ./snapshots` 流式提交结构索引，再以 GUI `--snapshot-dir` 和“打开快照”按 ID 分页浏览。需要查看 deferred syntax 时，由用户绑定大小/指纹一致的原文件，再点击 OBU 执行有界按需检查。GUI 返回派生 ID并支持重放/导出；CLI `replay-derived` 验证父绑定与内容摘要后导出。
 
 ## 契约与样本
 

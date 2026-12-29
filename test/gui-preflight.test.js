@@ -36,7 +36,7 @@ test("GUI preflight keeps structural analysis usable without optional FFmpeg too
 });
 
 test("GUI preflight rejects missing required assets and configured paths", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-preflight-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-preflight-"));
   try {
     const invalidSnapshot = path.join(root, "snapshot-file");
     await writeFile(invalidSnapshot, "not a directory");
@@ -61,7 +61,7 @@ test("GUI preflight rejects missing required assets and configured paths", async
 });
 
 test("GUI preflight validates explicitly configured snapshot and native worker paths", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-preflight-config-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-preflight-config-"));
   try {
     const snapshotDirectory = path.join(root, "snapshots");
     const worker = path.join(root, "worker");
@@ -119,10 +119,10 @@ test("GUI preflight exposes a verified FFmpeg release bundle and rejects a broke
   assert.match(preflightFailureMessage(broken), /ffmpeg-release-bundle/);
 });
 
-test("av1scope-gui --check emits JSON without opening a listener", async () => {
+test("open-video-analyzer-gui --check emits JSON without opening a listener", async () => {
   let output = "";
   let startCalls = 0;
-  const expected = { service: "av1scope-gui", ok: true, status: "degraded" };
+  const expected = { service: "open-video-analyzer-gui", ok: true, status: "degraded" };
   const result = await runGuiCli(["--check"], {
     stdout: { write: (chunk) => { output += chunk; } },
     inspectPreflight: async () => expected,
@@ -136,7 +136,7 @@ test("av1scope-gui --check emits JSON without opening a listener", async () => {
   assert.deepEqual(JSON.parse(output), expected);
 });
 
-test("av1scope-gui parses safe startup options and rejects invalid ports", () => {
+test("open-video-analyzer-gui parses safe startup options and rejects invalid ports", () => {
   assert.deepEqual(parseGuiArguments([
     "--host", "localhost", "--port", "0", "--snapshot-dir", "snapshots", "--check",
   ]), {
@@ -153,7 +153,7 @@ test("av1scope-gui parses safe startup options and rejects invalid ports", () =>
   });
   assert.throws(() => parseGuiArguments(["--port", "65536"]), /invalid port/);
   assert.throws(() => parseGuiArguments(["--unknown"]), /unknown option/);
-  assert.equal(parseGuiArguments([]).snapshotDirectory, ".av1scope-cache");
+  assert.equal(parseGuiArguments([]).snapshotDirectory, ".ova-cache");
   assert.equal(parseGuiArguments(["--no-snapshot"]).snapshotDirectory, null);
   assert.equal(parseGuiArguments(["--no-native-workers"]).nativeWorkerAutodiscovery, false);
   assert.equal(parseGuiArguments(["--no-ffmpeg-bundle"]).ffmpegBundleAutodiscovery, false);
@@ -176,7 +176,7 @@ test("av1scope-gui parses safe startup options and rejects invalid ports", () =>
   );
 });
 
-test("av1scope-gui resolves native workers before preflight", async () => {
+test("open-video-analyzer-gui resolves native workers before preflight", async () => {
   let inspected = null;
   const result = await runGuiCli(["--check"], {
     stdout: { write() {} },

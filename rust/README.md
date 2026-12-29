@@ -1,4 +1,4 @@
-# AV1Scope Rust 2024 workspace
+# OpenVideoAnalyzer Rust 2024 workspace
 
 这是生产核心迁移的最小、零第三方依赖起点，不是已发布的 Rust/Tauri 产品。
 

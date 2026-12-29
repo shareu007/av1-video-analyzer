@@ -1,59 +1,92 @@
 import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 
 const MAX_COMPARISON_PIXELS = 33_554_432;
 const MAX_PROCESS_ERROR_BYTES = 64 * 1024;
+const PIPE_CLOSE_ERROR_CODES = new Set([
+  "EPIPE", "EOF", "ECONNRESET", "ERR_STREAM_DESTROYED", "ERR_STREAM_WRITE_AFTER_END",
+]);
 
-function decodeGrayFrame(input, frameIndex, { ffmpegPath, timeoutMs, signal }) {
-  return new Promise((resolve, reject) => {
-    const args = [
-      "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
-      "-vf", `select=eq(n\\,${frameIndex}),format=gray`, "-vsync", "0", "-frames:v", "1",
-      "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
-    ];
-    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "pipe", "pipe"] });
-    const output = [];
-    const errors = [];
-    let outputSize = 0;
-    let errorSize = 0;
-    let settled = false;
-    const finish = (error, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (error) reject(error); else resolve(value);
-    };
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish(new Error(`FFmpeg comparison decode timed out after ${timeoutMs} ms`));
-    }, timeoutMs);
-    const abort = () => {
-      child.kill("SIGKILL");
-      finish(new Error("FFmpeg comparison cancelled"));
-    };
-    if (signal?.aborted) abort();
-    else signal?.addEventListener("abort", abort, { once: true });
-    child.stdout.on("data", (chunk) => {
-      outputSize += chunk.length;
-      if (outputSize > MAX_COMPARISON_PIXELS) {
+function isIsoBmffBuffer(input) {
+  if (input.length < 12) return false;
+  const boxType = input.toString("ascii", 4, 8);
+  return ["ftyp", "moov", "mdat", "free", "wide", "skip", "styp"].includes(boxType);
+}
+
+async function decodeGrayFrame(input, frameIndex, { ffmpegPath, timeoutMs, signal }) {
+  let tempDir = null;
+  let inputSpec = "pipe:0";
+  let usePipe = true;
+  if (isIsoBmffBuffer(input)) {
+    tempDir = await mkdtemp(path.join(os.tmpdir(), "ova-cmp-"));
+    inputSpec = path.join(tempDir, "input.mp4");
+    await writeFile(inputSpec, input);
+    usePipe = false;
+  }
+  try {
+    return await new Promise((resolve, reject) => {
+      const args = [
+        "-hide_banner", "-loglevel", "error", "-i", inputSpec,
+        "-vf", `select=eq(n\\,${frameIndex}),format=gray`, "-fps_mode", "passthrough", "-frames:v", "1",
+        "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
+      ];
+      const child = spawn(ffmpegPath, args, {
+        stdio: [usePipe ? "pipe" : "ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      const output = [];
+      const errors = [];
+      let outputSize = 0;
+      let errorSize = 0;
+      let settled = false;
+      const finish = (error, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        if (error) reject(error); else resolve(value);
+      };
+      const timer = setTimeout(() => {
         child.kill("SIGKILL");
-        finish(new Error("comparison frame exceeds the pixel limit"));
-      } else output.push(chunk);
+        finish(new Error(`FFmpeg comparison decode timed out after ${timeoutMs} ms`));
+      }, timeoutMs);
+      const abort = () => {
+        child.kill("SIGKILL");
+        finish(new Error("FFmpeg comparison cancelled"));
+      };
+      if (signal?.aborted) abort();
+      else signal?.addEventListener("abort", abort, { once: true });
+      child.stdout.on("data", (chunk) => {
+        outputSize += chunk.length;
+        if (outputSize > MAX_COMPARISON_PIXELS) {
+          child.kill("SIGKILL");
+          finish(new Error("comparison frame exceeds the pixel limit"));
+        } else output.push(chunk);
+      });
+      child.stderr.on("data", (chunk) => {
+        if (errorSize >= MAX_PROCESS_ERROR_BYTES) return;
+        const bounded = chunk.subarray(0, MAX_PROCESS_ERROR_BYTES - errorSize);
+        errors.push(bounded);
+        errorSize += bounded.length;
+      });
+      child.on("error", (error) => finish(error));
+      child.on("close", (code) => {
+        if (code !== 0) finish(new Error(Buffer.concat(errors).toString("utf8").trim() || `FFmpeg exited with code ${code}`));
+        else if (outputSize === 0) finish(new Error(`frame ${frameIndex} produced no comparison pixels`));
+        else finish(null, Buffer.concat(output, outputSize));
+      });
+      if (usePipe) {
+        child.stdin.on("error", (error) => {
+          if (!PIPE_CLOSE_ERROR_CODES.has(error.code)) finish(error);
+        });
+        child.stdin.end(input);
+      }
     });
-    child.stderr.on("data", (chunk) => {
-      if (errorSize >= MAX_PROCESS_ERROR_BYTES) return;
-      const bounded = chunk.subarray(0, MAX_PROCESS_ERROR_BYTES - errorSize);
-      errors.push(bounded);
-      errorSize += bounded.length;
-    });
-    child.on("error", (error) => finish(error));
-    child.on("close", (code) => {
-      if (code !== 0) finish(new Error(Buffer.concat(errors).toString("utf8").trim() || `FFmpeg exited with code ${code}`));
-      else if (outputSize === 0) finish(new Error(`frame ${frameIndex} produced no comparison pixels`));
-      else finish(null, Buffer.concat(output, outputSize));
-    });
-    child.stdin.on("error", (error) => { if (error.code !== "EPIPE") finish(error); });
-    child.stdin.end(input);
-  });
+  } finally {
+    if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 export function compareGrayFrames(reference, candidate) {
@@ -113,7 +146,7 @@ export async function compareVideoFrames(
   referenceInput,
   candidateInput,
   frameIndex,
-  { ffmpegPath = "ffmpeg", timeoutMs = 8000, signal = null } = {},
+  { ffmpegPath = "ffmpeg", timeoutMs = 15000, signal = null } = {},
 ) {
   if (!Buffer.isBuffer(referenceInput) || !Buffer.isBuffer(candidateInput)) {
     throw new TypeError("compareVideoFrames expects two Buffers");

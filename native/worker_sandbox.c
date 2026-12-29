@@ -1,4 +1,4 @@
-#include "av1scope_worker_sandbox.h"
+#include "ova_worker_sandbox.h"
 
 #if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
 
@@ -16,24 +16,24 @@
 #include <unistd.h>
 
 #if defined(__x86_64__)
-#define AV1SCOPE_AUDIT_ARCH AUDIT_ARCH_X86_64
+#define OVA_AUDIT_ARCH AUDIT_ARCH_X86_64
 #elif defined(__aarch64__)
-#define AV1SCOPE_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#define OVA_AUDIT_ARCH AUDIT_ARCH_AARCH64
 #endif
 
 #define DENY_SYSCALL(name) \
   BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)__NR_##name, 0, 1), \
   BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (uint32_t)EPERM)
 
-int av1scope_worker_sandbox_is_supported(void) {
+int ova_worker_sandbox_is_supported(void) {
   return 1;
 }
 
-int av1scope_apply_worker_sandbox(void) {
+int ova_apply_worker_sandbox(void) {
   const pid_t parent_pid = getppid();
   static const struct sock_filter filter[] = {
     BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, arch)),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AV1SCOPE_AUDIT_ARCH, 1, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, OVA_AUDIT_ARCH, 1, 0),
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
     BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, nr)),
 #ifdef __NR_open
@@ -153,11 +153,11 @@ int av1scope_apply_worker_sandbox(void) {
 
 #else
 
-int av1scope_worker_sandbox_is_supported(void) {
+int ova_worker_sandbox_is_supported(void) {
   return 0;
 }
 
-int av1scope_apply_worker_sandbox(void) {
+int ova_apply_worker_sandbox(void) {
   return 0;
 }
 

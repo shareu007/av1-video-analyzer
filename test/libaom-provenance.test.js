@@ -12,7 +12,7 @@ const digest = (value) => value.repeat(64);
 function manifest() {
   const value = {
     schemaVersion: 2,
-    kind: "av1scope-libaom-build-manifest",
+    kind: "ova-libaom-build-manifest",
     source: {
       repository: "https://aomedia.googlesource.com/aom",
       version: "3.12.1",
@@ -20,7 +20,7 @@ function manifest() {
       archiveSha256: digest("2"),
     },
     patch: {
-      revision: "av1scope-inspection-v1",
+      revision: "ova-inspection-v1",
       patchSetSha256: digest("3"),
       producerSha256: digest("9"),
       file: { path: "compliance/libaom-inspection.patch", sha256: digest("3") },

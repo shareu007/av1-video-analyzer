@@ -54,15 +54,15 @@ assert.match(nativeSource, /size_of::<SampleV1>\(\), 64/u);
 assert.match(nativeSource, /offset_of!\(SampleV1, source_range\), 48/u);
 
 const cSmoke = await readFile("native/abi-smoke.c", "utf8");
-assert.match(cSmoke, /sizeof\(av1scope_status_v1\) == 4/u);
-assert.match(cSmoke, /sizeof\(av1scope_block_record_v1\) == 88/u);
-assert.match(cSmoke, /offsetof\(av1scope_block_record_v1, flags\) == 44/u);
-assert.match(cSmoke, /offsetof\(av1scope_block_record_v1, qindex\) == 47/u);
-assert.match(cSmoke, /offsetof\(av1scope_block_record_v1, motion_vectors\) == 64/u);
-assert.match(cSmoke, /sizeof\(av1scope_block_record_v2\) == 104/u);
-assert.match(cSmoke, /offsetof\(av1scope_block_record_v2, detail_flags\) == 88/u);
-assert.match(cSmoke, /sizeof\(av1scope_sample_v1\) == 64/u);
-assert.match(cSmoke, /offsetof\(av1scope_sample_v1, source_range\) == 48/u);
+assert.match(cSmoke, /sizeof\(ova_status_v1\) == 4/u);
+assert.match(cSmoke, /sizeof\(ova_block_record_v1\) == 88/u);
+assert.match(cSmoke, /offsetof\(ova_block_record_v1, flags\) == 44/u);
+assert.match(cSmoke, /offsetof\(ova_block_record_v1, qindex\) == 47/u);
+assert.match(cSmoke, /offsetof\(ova_block_record_v1, motion_vectors\) == 64/u);
+assert.match(cSmoke, /sizeof\(ova_block_record_v2\) == 104/u);
+assert.match(cSmoke, /offsetof\(ova_block_record_v2, detail_flags\) == 88/u);
+assert.match(cSmoke, /sizeof\(ova_sample_v1\) == 64/u);
+assert.match(cSmoke, /offsetof\(ova_sample_v1, source_range\) == 48/u);
 
 const structural = await readFile("rust/crates/av1-structural/src/lib.rs", "utf8");
 assert.match(structural, /\.checked_add\(length - 1\)/u);
@@ -116,9 +116,9 @@ assert.match(nativeDemux, /bounded > u64::try_from\(isize::MAX\)/u);
 const nativeWorker = await readFile("native/ffmpeg_demux_worker.c", "utf8");
 assert.match(nativeWorker, /MAX_WORKER_INPUT_BYTES/u);
 assert.match(nativeWorker, /MAX_WORKER_RECORDS/u);
-assert.match(nativeWorker, /av1scope_apply_worker_limits/u);
+assert.match(nativeWorker, /ova_apply_worker_limits/u);
 assert.match(nativeWorker, /fgetc\(stdin\) != EOF/u);
-assert.match(nativeWorker, /av1scope_apply_worker_sandbox/u);
+assert.match(nativeWorker, /ova_apply_worker_sandbox/u);
 const workerSandbox = await readFile("native/worker_sandbox.c", "utf8");
 assert.match(workerSandbox, /PR_SET_NO_NEW_PRIVS/u);
 assert.match(workerSandbox, /SECCOMP_MODE_FILTER/u);
@@ -138,9 +138,9 @@ assert.match(nativeWorkerParent, /createNativeDemuxResponseDecoder/u);
 
 const inspectionWorker = await readFile("native/inspection_worker.c", "utf8");
 assert.match(inspectionWorker, /MAX_WORKER_BLOCKS/u);
-assert.match(inspectionWorker, /av1scope_inspector_decode_frame_v2/u);
+assert.match(inspectionWorker, /ova_inspector_decode_frame_v2/u);
 assert.match(inspectionWorker, /RESPONSE_RECORD_BYTES 112U/u);
-assert.match(inspectionWorker, /av1scope_apply_worker_sandbox/u);
+assert.match(inspectionWorker, /ova_apply_worker_sandbox/u);
 assert.match(inspectionWorker, /record->flags/u);
 const inspectionWorkerParent = await readFile("src/native-inspection-worker.js", "utf8");
 assert.match(inspectionWorkerParent, /maximumCrashRetries = 1/u);
@@ -150,7 +150,7 @@ assert.match(inspectionWorkerParent, /NATIVE_INSPECTION_EXECUTABLE_CHANGED/u);
 const workerProtocol = await readFile("rust/crates/av1-worker-protocol/src/lib.rs", "utf8");
 assert.match(workerProtocol, /native-demux-worker-golden-v1\.tsv/u);
 assert.match(workerProtocol, /NonCanonicalSigned32/u);
-assert.match(workerProtocol, /range\.checked_end\(\)/u);
+assert.match(workerProtocol, /range\s*\.checked_end\(\)/u);
 assert.match(workerProtocol, /maximum_records[\s\S]{0,80}\.checked_add\(2\)/u);
 const workerGolden = await readFile(
   "test/fixtures/native-demux-worker-golden-v1.tsv",

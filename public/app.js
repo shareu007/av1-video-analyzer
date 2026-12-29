@@ -20,12 +20,35 @@ import {
   sortFrameTableRows,
 } from "./frame-table.js";
 import { DEMO_SAMPLE_NAME, demoSampleBytes } from "./demo-sample.js";
-import { displayedFrameSummary, sourcePointFromClient } from "./preview-model.js";
+import { computeTileGridLayout, displayedFrameSummary, resolveTileSummary, sourcePointFromClient } from "./preview-model.js";
 import { analysisModes } from "./analysis-modes.js";
 import { attachPreviewPan } from "./preview-pan.js";
 import { frameReferenceTargets } from "./frame-references.js";
 import { blockAnnotationContent, layoutBlockAnnotations, paintBlockAnnotationElements } from "./block-annotations.js";
 import { buildPictureStateIndex, blockPredictionSources, timelineReferenceArcs, pictureLabel, currentPictureDescription, samePacketReference, referenceBlockUsage, REFERENCE_NAMES, namedReferenceBindings, referenceUsageTone, referenceTimelineTargets } from "./reference-state.js";
+import { buildH264InspectorModel, computeH264SliceGridLayout, detectH264RateControl } from "./codecs/h264-view.js";
+import { buildHevcInspectorModel, computeHevcGridLayout, detectHevcRateControl } from "./codecs/hevc-view.js";
+import { buildVp9InspectorModel, computeVp9TileGridLayout, detectVp9RateControl } from "./codecs/vp9-view.js";
+
+function reportCodec(report = state.report) {
+  const raw = String(report?.source?.codec ?? report?.container?.codec ?? "av1").trim().toLowerCase();
+  if (raw === "h264" || raw === "avc" || raw === "avc1" || raw === "avc3" || raw === "v_mpeg4/iso/avc") return "h264";
+  if (raw === "hevc" || raw === "h265" || raw === "hvc1" || raw === "hev1" || raw === "v_mpegh/iso/hevc") return "hevc";
+  if (raw === "vp9" || raw === "vp90" || raw === "vp09" || raw === "v_vp9") return "vp9";
+  return "av1";
+}
+
+function codecDisplayName(codec) {
+  return { av1: "AV1", h264: "H.264", hevc: "H.265", vp9: "VP9" }[codec] ?? "AV1";
+}
+
+function codecUnitLabel(codec) {
+  return { av1: "OBU", h264: "NALU", hevc: "NALU", vp9: "Frame" }[codec] ?? "OBU";
+}
+
+function isIntraFrameType(name) {
+  return ["KEY", "KEY_FRAME", "INTRA_ONLY", "INTRA_ONLY_FRAME", "IDR", "I", "CRA", "BLA", "IRAP"].includes(name);
+}
 
 const elements = {
   openButton: document.querySelector("#open-button"),
@@ -111,11 +134,16 @@ const state = {
   filter: "",
   showAllFrames: false,
   inspectorSections: new Map(),
+  inspectorFilter: "",
   showSuperblockGrid: false,
+  showTileGrid: true,
+  showTileGridInYuv: false,
   previews: new Map(),
+  thumbnails: new Map(),
   frameStats: new Map(),
   blockStatisticsCache: new WeakMap(),
   referenceStateCache: new WeakMap(),
+  referenceStateOpen: false,
   overlay: null,
   blockOverlaySnapshotId: null,
   blockOverlayStore: null,
@@ -264,6 +292,42 @@ function sampleChartPoints(points, metric, maximum = 512) {
 function formatRange(range) {
   if (!range) return "—";
   return `0x${range.start.toString(16).padStart(8, "0")} · ${range.length} B`;
+}
+
+// CSP uses `style-src 'self'`, which blocks HTML `style="..."` attributes in
+// innerHTML templates. Apply dynamic layout/chart custom properties via CSSOM.
+function applyDataStyles(root) {
+  if (!root?.querySelectorAll) return;
+  for (const el of root.querySelectorAll("[data-css-bar-px]")) {
+    el.style?.setProperty?.("--bar-px", el.dataset.cssBarPx);
+  }
+  for (const el of root.querySelectorAll("[data-css-height]")) {
+    el.style?.setProperty?.("--height", el.dataset.cssHeight);
+  }
+  for (const el of root.querySelectorAll("[data-css-bar]")) {
+    el.style?.setProperty?.("--bar", el.dataset.cssBar);
+  }
+  for (const el of root.querySelectorAll("[data-css-wipe]")) {
+    el.style?.setProperty?.("--wipe", el.dataset.cssWipe);
+  }
+  for (const el of root.querySelectorAll("[data-css-mv-color]")) {
+    el.style?.setProperty?.("--mv-color", el.dataset.cssMvColor);
+  }
+  for (const el of root.querySelectorAll("[data-css-thumb]")) {
+    el.style?.setProperty?.("--thumb", `url("${el.dataset.cssThumb}")`);
+  }
+  for (const el of root.querySelectorAll("[data-css-width]")) {
+    if (el.style) el.style.width = el.dataset.cssWidth;
+  }
+  for (const el of root.querySelectorAll("[data-css-margin-left]")) {
+    if (el.style) el.style.marginLeft = el.dataset.cssMarginLeft;
+  }
+  for (const el of root.querySelectorAll("[data-css-left]")) {
+    if (el.style) el.style.left = el.dataset.cssLeft;
+  }
+  for (const el of root.querySelectorAll("[data-css-top]")) {
+    if (el.style) el.style.top = el.dataset.cssTop;
+  }
 }
 
 function setBusy(active, filename = "", operationKey = null) {
@@ -1049,9 +1113,9 @@ async function analyzeFile(file) {
     void indexLargeFile(file);
     return;
   }
-  if (/\.(?:mp4|webm)$/i.test(file.name) &&
+  if (/\.(?:mp4|webm|mkv|mov)$/i.test(file.name) &&
       state.health?.capabilities?.containerAnalysis === false) {
-    showToast("MP4/WebM analysis requires ffprobe or Native Demux Worker；Run npm run --silent gui:check");
+    showToast("Container analysis requires ffprobe or Native Demux Worker; run npm run --silent gui:check");
     return;
   }
   abortOperations();
@@ -1064,6 +1128,8 @@ async function analyzeFile(file) {
       if (preview.status === "ready") URL.revokeObjectURL(preview.url);
     }
     state.previews.clear();
+    state.thumbnails.clear();
+    abortOperations("thumbnails");
     state.previewView = {};
     state.previewZoom = "fit";
     state.frameStats.clear();
@@ -1079,8 +1145,8 @@ async function analyzeFile(file) {
       throw apiError(response, failure);
     }
     const report = await response.json();
-    const snapshotId = response.headers.get("x-av1scope-snapshot-id");
-    const blockOverlaySnapshotId = response.headers.get("x-av1scope-block-overlay-id");
+    const snapshotId = response.headers.get("x-ova-snapshot-id");
+    const blockOverlaySnapshotId = response.headers.get("x-ova-block-overlay-id");
     if (state.controllers.get("analysis") !== controller) return;
     state.file = file;
     state.bytes = new Uint8Array(bytes);
@@ -1133,6 +1199,9 @@ async function analyzeFile(file) {
     setDiagnosticsExpanded(report.summary.errorCount > 0 || report.summary.warningCount > 0);
     renderAll();
     if (snapshotId) void loadSnapshotManifest(snapshotId);
+    if (state.report.frames.length > 0 && state.health?.capabilities?.framePreview === true) {
+      void loadTimelineThumbnails();
+    }
   } catch (error) {
     const message = analysisErrorMessage(error);
     if (message) showToast(`Analysis failed: ${message}`);
@@ -1149,9 +1218,9 @@ async function indexLargeFile(file) {
     showToast("Large-file indexing requires Snapshot Store; remove --no-snapshot and restart the GUI");
     return;
   }
-  if (/\.(?:mp4|webm)$/i.test(file.name) &&
+  if (/\.(?:mp4|webm|mkv|mov)$/i.test(file.name) &&
       state.health?.capabilities?.containerAnalysis === false) {
-    showToast("MP4/WebM indexing requires ffprobe or a Native Demux Worker");
+    showToast("Container indexing requires ffprobe or a Native Demux Worker");
     return;
   }
   const uploadLimit = state.health?.streamingIndexUploadLimitBytes;
@@ -1202,15 +1271,16 @@ async function indexLargeFile(file) {
   }
   if (completed) {
     openSnapshot(completed.result.snapshotId, { sourceFile: completed.sourceFile });
-    showToast(`Indexing complete: ${completed.result.summary.frameCount} frames · ${completed.result.summary.obuCount} OBU${completed.sourceWarning ? `. ${completed.sourceWarning}` : ""}`);
+    showToast(`Indexing complete: ${completed.result.summary.frameCount} frames · ${completed.result.summary.obuCount} units${completed.sourceWarning ? `. ${completed.sourceWarning}` : ""}`);
   }
 }
 
 function renderAll() {
   const { report, file } = state;
+  const codec = reportCodec(report);
   const blockSummary = report.blockInspection?.status === "ready"
     ? ` · ${report.blockInspection.blockCount} blocks` : "";
-  elements.fileSummary.innerHTML = `<strong>${escapeHtml(file.name)}</strong><span>${escapeHtml(report.source.format)} · ${formatBytes(report.source.size)} · ${report.summary.frameCount} frames${escapeHtml(blockSummary)}</span>`;
+  elements.fileSummary.innerHTML = `<strong>${escapeHtml(file.name)}</strong><span>${escapeHtml(codecDisplayName(codec))} · ${escapeHtml(report.source.format)} · ${formatBytes(report.source.size)} · ${report.summary.frameCount} frames${escapeHtml(blockSummary)}</span>`;
   elements.structureCount.textContent = report.summary.obuCount;
   renderTimeline();
   renderStructure();
@@ -1241,6 +1311,8 @@ function updateFrameNavigation() {
   elements.previousFrame.disabled = index <= 0;
   elements.nextFrame.disabled = index < 0 || index >= frames.length - 1;
   elements.frameJumpInput.disabled = frames.length === 0;
+  const frameJumpSubmit = elements.frameJumpForm?.querySelector?.('button[type="submit"]');
+  if (frameJumpSubmit) frameJumpSubmit.disabled = frames.length === 0;
   elements.frameJumpInput.max = String(Math.max(0, frames.length - 1));
   elements.frameJumpInput.value = index < 0 ? "" : String(index);
   elements.framePosition.textContent = index < 0
@@ -1452,6 +1524,58 @@ function exportFilteredFrameTable(format) {
   showToast(`Exported ${rows.length} ${state.snapshotOnly ? "batch" : "filtered"} frames`);
 }
 
+async function loadTimelineThumbnails() {
+  if (!state.bytes || !state.report?.frames?.length) return;
+  const controller = replaceController("thumbnails");
+  const count = Math.min(state.report.frames.length, 60);
+  try {
+    const response = await fetch(`/api/thumbnails?count=${count}&width=144`, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: state.bytes,
+      signal: controller.signal,
+    });
+    if (!response.ok || state.controllers.get("thumbnails") !== controller) return;
+    const payload = await response.json();
+    if (state.controllers.get("thumbnails") !== controller) return;
+    for (const item of payload?.thumbnails ?? []) {
+      if (Number.isInteger(item?.index) && typeof item?.dataUrl === "string") {
+        state.thumbnails.set(item.index, item.dataUrl);
+      }
+    }
+    applyTimelineThumbnails();
+  } catch {
+    // Thumbnails are progressive visual enhancement; ignore cancellation or errors.
+  } finally {
+    if (state.controllers.get("thumbnails") === controller) state.controllers.delete("thumbnails");
+  }
+}
+
+function frameThumbnailUrl(frame) {
+  const framePicture = pictureStateIndex()?.frames.get(frame.frameId)?.picture;
+  const previewIndex = framePicture?.previewIndex ?? framePicture?.previewFrameId ?? frame.decodeIndex;
+  if (previewIndex == null) return null;
+  if (state.thumbnails.has(previewIndex)) return state.thumbnails.get(previewIndex);
+  const previewCacheKey = framePicture?.obuId != null ? `picture:${framePicture.obuId}` : frame.frameId;
+  const readyPreview = state.previews.get(previewCacheKey);
+  if (readyPreview?.status === "ready") return readyPreview.url;
+  return null;
+}
+
+function applyTimelineThumbnails() {
+  if (!state.report?.frames?.length) return;
+  const frameById = new Map(state.report.frames.map((frame) => [frame.frameId, frame]));
+  elements.timeline.querySelectorAll("[data-frame-id]").forEach((button) => {
+    const frame = frameById.get(Number(button.dataset.frameId));
+    if (!frame) return;
+    const thumb = frameThumbnailUrl(frame);
+    if (thumb) {
+      button.classList.add("has-thumb");
+      button.style.setProperty("--thumb", `url("${thumb}")`);
+    }
+  });
+}
+
 function renderTimeline() {
   const { report } = state;
   state.timelineCleanup?.();
@@ -1464,6 +1588,7 @@ function renderTimeline() {
   const statisticPoints = new Map(
     (report.frameStatistics?.points ?? []).map((point) => [point.frameId, point]),
   );
+  const pictureIndex = pictureStateIndex();
   const selectedIndex = Math.max(0, report.frames.findIndex(({ frameId }) => frameId === state.selectedFrameId));
   const windowStart = Math.max(0, Math.min(selectedIndex - 30, report.frames.length - 80));
   const selectedFrame = report.frames[selectedIndex];
@@ -1479,8 +1604,10 @@ function renderTimeline() {
     .map((frame) => {
       const hasDiagnostic = diagnosticsForFrame(frame.frameId).some(({ severity }) => severity === "error" || severity === "fatal" || severity === "warning");
       const frameType = displayedFrameSummary(report, frame)?.frameTypeName?.replace("_FRAME", "") ?? "FRAME";
+      const packetPictures = pictureIndex?.frames.get(frame.frameId)?.packetPictures ?? [];
+      const picTag = packetPictures.length > 1 ? ` · ${packetPictures.length}p` : "";
       const references = [...new Set(displayedFrameSummary(report, frame)?.referenceFrameIds?.filter((id) => id !== null) ?? [])];
-      const relation = references.length ? `Reference candidates in packets ${references.map((id) => `F${id}`).join(", ")}` : "Intra / random access";
+      const relation = references.length ? `Refs: ${references.map((id) => `F${id}`).join(", ")}` : "Intra";
       const active = frame.frameId === state.selectedFrameId;
       const referenceTone = referenceUsageTone(referenceState?.bindings?.filter((entry) => entry.frameId === frame.frameId), usage);
       const point = statisticPoints.get(frame.frameId);
@@ -1488,9 +1615,12 @@ function renderTimeline() {
         ? "" : ` · ${formatDuration(point.durationSeconds)}`;
       const bitrate = point?.bitrateBitsPerSecond === null || point?.bitrateBitsPerSecond === undefined
         ? "" : ` · ${formatBitrate(point.bitrateBitsPerSecond)}`;
-      return `<button type="button" class="frame-card ${active ? "active" : ""} ${targets.some((target) => target.frameId === frame.frameId) ? "is-reference" : ""} ${referenceTone ? `reference-${referenceTone}` : ""} ${hasDiagnostic ? "error" : ""} ${point?.keyframe ? "keyframe" : ""}" data-frame-id="${frame.frameId}" aria-pressed="${active}" tabindex="${active ? 0 : -1}" title="${escapeHtml(`PTS ${frame.timestamp}${timing} · ${relation}${bitrate} · ${frame.obuIds.length} OBU${hasDiagnostic ? " · Issues found" : ""}`)}"><b>${frame.decodeIndex} · ${escapeHtml(frameType)}</b><span>${formatBytes(frame.declaredSize)}${hasDiagnostic ? " · !" : ""}</span></button>`;
+      const thumb = frameThumbnailUrl(frame);
+      const thumbAttr = thumb ? ` data-css-thumb="${escapeHtml(thumb)}"` : "";
+      return `<button type="button" class="frame-card ${thumb ? "has-thumb" : ""} ${active ? "active" : ""} ${targets.some((target) => target.frameId === frame.frameId) ? "is-reference" : ""} ${referenceTone ? `reference-${referenceTone}` : ""} ${hasDiagnostic ? "error" : ""} ${point?.keyframe ? "keyframe" : ""}" data-frame-id="${frame.frameId}" aria-pressed="${active}" tabindex="${active ? 0 : -1}"${thumbAttr} title="${escapeHtml(`Packet F${frame.decodeIndex} · PTS ${frame.timestamp}${timing} · ${relation}${bitrate}${packetPictures.length > 1 ? ` · ${packetPictures.length} coded pictures` : ""}${hasDiagnostic ? " · Issues found" : ""}`)}"><b>${frame.decodeIndex} · ${escapeHtml(frameType)}</b><span>${formatBytes(frame.declaredSize)}${picTag}${hasDiagnostic ? " · !" : ""}</span></button>`;
     })
-    .join("")}</div><svg class="timeline-reference-arcs" aria-label="Reference candidate packets; solid arrows are used by blocks, dashed arrows are unused or unverified"></svg></div>`;
+    .join("")}</div><svg class="timeline-reference-arcs" preserveAspectRatio="none" aria-label="Reference candidate packets"></svg></div>`;
+  applyDataStyles(elements.timeline);
   elements.timeline.querySelectorAll("[data-frame-id]").forEach((button) => {
     button.addEventListener("click", () => selectFrame(Number(button.dataset.frameId)));
   });
@@ -1515,8 +1645,8 @@ function renderTimeline() {
   };
   const usageNote = summary.showExistingFrame ? "Displays an already decoded picture; no new prediction blocks."
     : usage ? `Usage: ${usage.interBlocks} inter / ${usage.totalBlocks} luma blocks. ${usage.unknownBlocks ? `${usage.unknownBlocks} blocks have unknown reference usage. ` : ""}Compound blocks count toward both references.`
-      : "Block usage unavailable — a listed candidate does not prove that any block uses it.";
-  referenceMap.innerHTML = `<details class="reference-state-panel" open><summary>Reference state · selected F${selectedFrame.decodeIndex}${unresolvedSlots.length ? ` · ${unresolvedSlots.length} unresolved` : ""}</summary>
+      : "Block usage unavailable.";
+  referenceMap.innerHTML = `<details class="reference-state-panel"${state.referenceStateOpen ? " open" : ""}><summary>Reference state · selected F${selectedFrame.decodeIndex}${unresolvedSlots.length ? ` · ${unresolvedSlots.length} unresolved` : ""}</summary>
     <p class="reference-context">${escapeHtml(currentPictureDescription(referenceState))}</p>
     <p class="reference-usage-legend"><span class="reference-forward" title="Forward reference group: LAST, LAST2, LAST3, GOLDEN">● FWD used</span><span class="reference-backward" title="Backward reference group: BWDREF, ALTREF2, ALTREF">● BWD used</span><span>Dashed outline = selected mapping, not block usage</span></p>
     <div class="reference-tables"><section><h4>Named references · 7 fixed entries</h4><table><thead><tr><th>Reference name</th><th>Points to</th><th>Blocks</th></tr></thead><tbody>${namedBindings.map((entry) => `<tr data-named-reference="${entry.reference}" class="${usage?.counts[entry.reference] && entry.status === "mapped" ? `reference-used reference-${entry.direction}` : ""}"><td>${entry.status === "mapped" ? `<button class="reference-name" type="button" data-reference-binding="${entry.reference}" data-reference-slot="${entry.slot}" aria-pressed="false">${entry.name}</button>` : `<span class="reference-name">${entry.name}</span>`}<small>R${entry.reference}</small></td><td>${entry.slot == null ? entry.status === "not-applicable" ? "Not used" : "Unresolved" : `→ DPB[${entry.slot}]`}</td><td>${usageCell(entry)}</td></tr>`).join("")}</tbody></table></section>
@@ -1528,16 +1658,13 @@ function renderTimeline() {
       const usedLabel = tone === "mixed" ? "FWD + BWD used" : tone === "backward" ? "BWD used" : "FWD used";
       return `<tr data-dpb-row="${slot}" class="${refreshed ? "dpb-refreshed" : ""} ${tone ? `reference-used reference-${tone}` : ""}"><td><button class="dpb-slot" type="button" data-dpb-slot="${slot}" aria-pressed="false">DPB[${slot}]</button>${tone ? `<small class="reference-use-label">${usedLabel}</small>` : ""}</td><td>${pictureLink(before, before?.frameId)}</td><td>${unchanged ? `<span class="dpb-unchanged">Unchanged</span>` : `${refreshed ? '<span class="dpb-refresh-label">↻ Updated</span>' : ""}${pictureLink(after, after?.frameId)}`}</td></tr>`;
     }).join("")}</tbody></table></section></div>
-    <output class="dpb-focus-readout" data-dpb-focus="" aria-live="polite">${summary.showExistingFrame ? "Display source · no new prediction" : "Select a named reference or DPB slot to follow its pointers."}</output>
-    <p class="reference-note">${escapeHtml(usageNote)} Arrows separate FWD / BWD groups within each packet: solid = used / display source; dashed = unused or unverified.</p>
-    <details class="reference-help"><summary>How to read frames, references and OBU IDs</summary><dl>
-      <dt>F5·shown / F5·H1</dt><dd>F5 is timeline packet 5, not necessarily one coded picture. “shown” is its displayed picture; H1, H2… are hidden pictures in decode order within that packet. Hidden pictures are not displayed immediately, but may be shown later.</dd>
-      <dt>INTER / INTRA</dt><dd>INTER takes samples from another coded picture, even if both pictures belong to F5. INTRA uses neighbours in the same picture. ← names the source; BI means compound prediction with two predictors.</dd>
-      <dt>Usage colours / selection outline</dt><dd>Blue marks used forward-group references (LAST through GOLDEN); orange marks used backward-group references (BWDREF through ALTREF). FWD/BWD are AV1 reference groups, not the left/right direction of a timeline arrow. Both can point into the same packet. The dashed outline only follows your selected DPB mapping, including aliases that have zero used blocks.</dd>
-      <dt>7 named references → 8 DPB slots → pictures</dt><dd>LAST_FRAME, LAST2_FRAME, LAST3_FRAME, GOLDEN_FRAME, BWDREF_FRAME, ALTREF2_FRAME and ALTREF_FRAME are the fixed names for R1–R7. The frame header maps each name to DPB[0]–DPB[7]. Several names can point to the same slot. The left list uses the DPB before decoding; the right list also shows which stored pictures are replaced after decoding. A name is not a permanent DPB index and does not guarantee a fixed timeline distance. Unresolved means the named mapping is unavailable; it is not an empty DPB slot.</dd>
-      <dt>Header OBU</dt><dd>OBU means Open Bitstream Unit. The ID here identifies the coded picture’s header, not its frame number. A packet can contain multiple picture headers and other OBUs, so the same F number with different header OBU IDs can mean different pictures.</dd>
-    </dl></details></details>`;
+    <output class="dpb-focus-readout" data-dpb-focus="" aria-live="polite">${summary.showExistingFrame ? "Display source · no new prediction" : "Select a named reference or DPB slot to inspect mapping."}</output>
+    <p class="reference-note">${escapeHtml(usageNote)}</p></details>`;
   elements.timeline.after(referenceMap);
+  const referenceDetails = referenceMap.querySelector(".reference-state-panel");
+  referenceDetails?.addEventListener?.("toggle", () => {
+    state.referenceStateOpen = Boolean(referenceDetails.open);
+  });
   referenceMap.querySelectorAll("[data-reference-frame]").forEach((button) => button.addEventListener("click", () => selectFrame(Number(button.dataset.referenceFrame))));
   const highlightDpb = (slot, scroll = false) => {
     const aliases = namedBindings.filter((entry) => entry.slot === slot);
@@ -1574,6 +1701,7 @@ function renderTimeline() {
       return { ...target, x: center(target.frameId) + offset };
     }), bounds.width);
     svg.setAttribute("viewBox", `0 0 ${bounds.width} 80`);
+    svg.setAttribute("preserveAspectRatio", "none");
     svg.innerHTML = `<defs>${["forward", "backward", "unknown", "display"].map((direction) => `<marker id="timeline-ref-${direction}" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7 Z" fill="var(--reference-${direction})"/></marker>`).join("")}</defs>${arcs.map((arc, index) => {
       const { bindings, used, verified, direction } = arc;
       const status = summary.showExistingFrame ? "display source" : used ? "used by blocks" : verified ? "unused candidate" : "candidate; usage unknown";
@@ -1582,7 +1710,7 @@ function renderTimeline() {
       const label = `F${arc.frame.decodeIndex} · ${group}${arc.frameId === selectedFrame.frameId ? " · other picture" : ""}`;
       const routes = bindings.map((entry) => `${REFERENCE_NAMES[entry.reference - 1] ?? "Display"} → DPB[${entry.slot}]`);
       return `<g data-reference-direction="${direction}" data-reference-target="${arc.frameId}"><title>${escapeHtml(`${pictures || label}: ${status}; ${group} group; ${routes.join(", ")}`)}</title><path d="${arc.path}" fill="none" stroke="var(--reference-${direction})" stroke-width="${used ? 2 : 1}"${used ? "" : ' stroke-dasharray="4 3"'} marker-end="url(#timeline-ref-${direction})"/><text x="${arc.end + 6}" y="${22 + index * 8}" fill="var(--reference-${direction})" font-size="10">${escapeHtml(label)}</text></g>`;
-    }).join("")}${arcs.length ? "" : `<text x="12" y="25" fill="#a8bbcc" font-size="11">${summary.frameTypeName === "KEY_FRAME" || summary.frameTypeName === "INTRA_ONLY_FRAME" ? "Intra frame · no temporal dependencies" : "No resolved temporal dependencies"}</text>`}`;
+    }).join("")}${arcs.length ? "" : `<text x="12" y="25" fill="var(--muted)" font-size="11">${isIntraFrameType(summary.frameTypeName) ? "Intra frame · no temporal dependencies" : "No resolved temporal dependencies"}</text>`}`;
   };
   const arrowFrame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(drawArrows) : null;
   const observer = track && typeof ResizeObserver !== "undefined" ? new ResizeObserver(drawArrows) : null;
@@ -1661,14 +1789,25 @@ function obuMatches(obu) {
   );
 }
 
-function obuButton(obu) {
+function obuButton(obu, pictureInfo = null) {
+  const codec = reportCodec();
+  const unitLabel = codecUnitLabel(codec);
   const active = state.selection?.kind === "obu" && state.selection.id === obu.obuId;
-  return `<button type="button" role="option" aria-selected="${active}" tabindex="${active ? 0 : -1}" class="tree-item ${active ? "active" : ""}" data-obu-id="${obu.obuId}"><span class="node-icon">▣</span><span class="node-copy"><strong>${escapeHtml(humanType(obu.type))}</strong><small>OBU ${obu.obuId} · ${escapeHtml(obu.syntaxStatus)}</small></span><span class="node-size">${obu.byteRange.length} B</span></button>`;
+  const showPicRole = codec === "av1" || Boolean(obu.frameHeaderSummary);
+  const picRole = !showPicRole
+    ? ""
+    : pictureInfo?.summary?.showExistingFrame
+      ? " · Show Existing"
+      : pictureInfo?.picture
+        ? pictureInfo.picture.hidden ? ` · Hidden H${pictureInfo.picture.hiddenIndex}` : " · Shown"
+        : "";
+  return `<button type="button" role="option" aria-selected="${active}" tabindex="${active ? 0 : -1}" class="tree-item ${active ? "active" : ""}" data-obu-id="${obu.obuId}"><span class="node-icon">▣</span><span class="node-copy"><strong>${escapeHtml(humanType(obu.type))}${escapeHtml(picRole)}</strong><small>${escapeHtml(unitLabel)} ${obu.obuId} · ${escapeHtml(obu.syntaxStatus)}</small></span><span class="node-size">${obu.byteRange.length} B</span></button>`;
 }
 
 function renderStructure() {
   const { report } = state;
   const groups = [];
+  const pictureIndex = pictureStateIndex();
   const selectedFrame = report.frames.find(({ frameId }) => frameId === state.selectedFrameId);
   const allFrames = state.showAllFrames || Boolean(state.filter) || !selectedFrame;
   elements.structureScopeLabel.textContent = state.filter ? "Search all frames" : allFrames ? "All frames" : `Frame ${selectedFrame.decodeIndex}`;
@@ -1679,13 +1818,15 @@ function renderStructure() {
         .map((id) => obuById.get(id))
         .filter((obu) => obu && obuMatches(obu));
       if (frameObus.length === 0) continue;
-      groups.push(`<section class="tree-group"><div class="tree-label">Frame ${frame.decodeIndex} · PTS ${escapeHtml(frame.timestamp)}</div>${frameObus.map(obuButton).join("")}</section>`);
+      const packetPictures = pictureIndex?.frames.get(frame.frameId)?.packetPictures ?? [];
+      const picSummary = packetPictures.length > 1 ? ` · ${packetPictures.length} pictures` : "";
+      groups.push(`<section class="tree-group"><div class="tree-label">Frame ${frame.decodeIndex} · PTS ${escapeHtml(frame.timestamp)}${picSummary}</div>${frameObus.map((obu) => obuButton(obu, pictureIndex?.obus.get(obu.obuId) ?? null)).join("")}</section>`);
     }
   } else {
     const obus = report.obus.filter(obuMatches);
-    if (obus.length) groups.push(`<section class="tree-group"><div class="tree-label">Raw OBU sequence</div>${obus.map(obuButton).join("")}</section>`);
+    if (obus.length) groups.push(`<section class="tree-group"><div class="tree-label">Raw ${escapeHtml(codecUnitLabel(reportCodec(report)))} sequence</div>${obus.map((obu) => obuButton(obu)).join("")}</section>`);
   }
-  elements.structureTree.innerHTML = groups.join("") || `<div class="panel-empty compact"><span class="empty-icon">⌕</span><p>No matching OBU or fields</p></div>`;
+  elements.structureTree.innerHTML = groups.join("") || `<div class="panel-empty compact"><span class="empty-icon">⌕</span><p>No matching units or fields</p></div>`;
   elements.structureTree.querySelectorAll("[data-obu-id]").forEach((button) => {
     button.addEventListener("click", () => {
       const id = Number(button.dataset.obuId);
@@ -1707,6 +1848,7 @@ function renderStructure() {
     structureItems[0].tabIndex = 0;
   }
   bindRovingNavigation(elements.structureTree, "[data-obu-id]", "vertical");
+  elements.structureTree.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 }
 
 function selectedObu() {
@@ -1724,15 +1866,16 @@ function selectedNode() {
 function renderSelection() {
   const obu = selectedObu();
   const node = selectedNode();
+  const unitLabel = codecUnitLabel(reportCodec());
   if (!obu) {
     elements.selectionChip.textContent = "No selection";
-    elements.inspector.innerHTML = `<div class="panel-empty"><p>No available OBU fields</p></div>`;
+    elements.inspector.innerHTML = `<div class="panel-empty"><p>No available fields</p></div>`;
     renderViewport(null, null);
     return;
   }
   elements.selectionChip.textContent = state.selectedBlock
     ? `Block ${state.selectedBlock.blockId} · ${state.selectedBlock.width}×${state.selectedBlock.height}`
-    : node ? node.path : `OBU ${obu.obuId} / ${humanType(obu.type)}`;
+    : node ? node.path : `${unitLabel} ${obu.obuId} / ${humanType(obu.type)}`;
   renderViewport(obu, node);
   renderInspector(obu, node, state.selectedBlock);
 }
@@ -1803,6 +1946,132 @@ function renderFrameStatisticsSummary(statistics) {
   return `${metrics}${anomaly}${gopTable}`;
 }
 
+function computeCoefficientOfVariation(values) {
+  if (!Array.isArray(values) || values.length < 2) return null;
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  if (!(mean > 0)) return null;
+  const variance = values.reduce((sum, value) => sum + ((value - mean) ** 2), 0) / values.length;
+  return Math.sqrt(variance) / mean;
+}
+
+function analyzeRateControlProfile(report, statistics) {
+  const codec = reportCodec(report);
+  const nodes = Array.isArray(report?.syntaxNodes) ? report.syntaxNodes : [];
+  const frames = Array.isArray(report?.frames) ? report.frames : [];
+
+  let rateControlMode = "Unknown";
+  let timingHrdSummary = "Not present";
+  let quantizerLabel = "Base Q index";
+
+  if (codec === "h264") {
+    quantizerLabel = "Base QP";
+    const rc = detectH264RateControl(report);
+    rateControlMode = rc?.rateControlMode ?? "Unknown";
+    const tags = [];
+    if (rc?.timingInfo?.present) {
+      if (Number.isFinite(rc.timingInfo.fps)) {
+        tags.push(`${rc.timingInfo.fps.toFixed(2).replace(/\.00$/, "")} fps VUI`);
+      } else {
+        tags.push("VUI timing");
+      }
+      if (rc.timingInfo.fixedFrameRateFlag === 1) tags.push("CFR");
+    }
+    if (rc?.hrdPresent) {
+      tags.push(rc.cbrFlag === 1 ? "HRD (CBR)" : "HRD");
+    }
+    timingHrdSummary = tags.length ? tags.join(" · ") : "Not present";
+  } else if (codec === "hevc") {
+    quantizerLabel = "Base QP";
+    const rc = detectHevcRateControl(report);
+    rateControlMode = rc?.rateControlMode ?? "Unknown";
+    timingHrdSummary = rc?.timingHrdSummary || "Not present";
+  } else if (codec === "vp9") {
+    const rc = detectVp9RateControl(report);
+    rateControlMode = rc?.rateControlMode ?? "Unknown";
+    timingHrdSummary = rc?.timingHrdSummary || "Not present";
+  } else {
+    const findNodeValue = (path) => nodes.find((node) => node.path === path)?.value;
+    const timingPresent = findNodeValue("sequence_header.timing_info_present_flag") === 1;
+    const equalPictureInterval = findNodeValue("sequence_header.timing_info.equal_picture_interval") === 1;
+    const decoderModelPresent = findNodeValue("sequence_header.decoder_model_info_present_flag") === 1;
+    const lowDelayMode = findNodeValue("sequence_header.operating_points[0].low_delay_mode_flag") === 1;
+    const initialDisplayDelay = findNodeValue("sequence_header.initial_display_delay_present_flag") === 1;
+
+    const metadataNodes = nodes.filter((node) => typeof node.path === "string" && node.path.startsWith("metadata."));
+    const rcMatch = metadataNodes
+      .map((node) => String(node.value ?? "").match(/\b(cbr|vbr|crf|cqp|cq|abr)\b/i)?.[1]?.toUpperCase() ?? null)
+      .find(Boolean);
+    rateControlMode = rcMatch ?? "Unknown";
+
+    const timingTags = [];
+    if (timingPresent) {
+      timingTags.push(equalPictureInterval ? "CFR" : "VFR");
+      if (decoderModelPresent) timingTags.push(lowDelayMode ? "HRD · low-delay" : "HRD");
+    }
+    if (initialDisplayDelay) timingTags.push("initial_display_delay");
+    timingHrdSummary = timingTags.length ? timingTags.join(" · ") : "Not present";
+  }
+
+  const frameSizes = (statistics?.points?.length
+    ? statistics.points.map((point) => point.sizeBytes)
+    : frames.map((frame) => frame.declaredSize)
+  ).filter((value) => Number.isFinite(value) && value >= 0);
+  const avgSize = frameSizes.length
+    ? frameSizes.reduce((sum, value) => sum + value, 0) / frameSizes.length
+    : null;
+  const maxSize = frameSizes.length ? Math.max(...frameSizes) : null;
+  const sizeCv = computeCoefficientOfVariation(frameSizes);
+  const maxToAvgSize = avgSize && avgSize > 0 && maxSize !== null ? maxSize / avgSize : null;
+
+  const avgBitrate = statistics?.averageBitrateBitsPerSecond ?? null;
+  const peakRolling = statistics?.peakRollingBitrateBitsPerSecond ?? null;
+  const peakToAvgBitrate = avgBitrate > 0 && peakRolling > 0 ? peakRolling / avgBitrate : null;
+
+  const frameBaseQs = frames
+    .map((frame) => frame.headerSummary?.baseQIdx ?? frame.headerSummary?.baseQp)
+    .filter((value) => Number.isFinite(value));
+  const baseQValues = frameBaseQs.length
+    ? frameBaseQs
+    : nodes
+      .filter((node) => (node.path === "frame_header.quantization.base_q_idx" || node.path === "slice_header.slice_qp") && Number.isFinite(Number(node.value)))
+      .map((node) => Number(node.value));
+  const qMin = baseQValues.length ? Math.min(...baseQValues) : null;
+  const qMax = baseQValues.length ? Math.max(...baseQValues) : null;
+  const qSpread = qMin !== null && qMax !== null ? qMax - qMin : null;
+
+  return {
+    rateControlMode,
+    timingHrdSummary,
+    quantizerLabel,
+    peakToAvgBitrate,
+    sizeCv,
+    maxToAvgSize,
+    qMin,
+    qMax,
+    qSpread,
+  };
+}
+
+function renderRateControlProfile(report, statistics) {
+  const profile = analyzeRateControlProfile(report, statistics);
+  const peakRatioText = profile.peakToAvgBitrate === null ? "—" : `${profile.peakToAvgBitrate.toFixed(2)}x`;
+  const sizeSpreadText = profile.sizeCv === null
+    ? "—"
+    : `${profile.sizeCv.toFixed(2)} CV${profile.maxToAvgSize === null ? "" : ` · ${profile.maxToAvgSize.toFixed(1)}x max/avg`}`;
+  const qRangeText = profile.qMin === null
+    ? "—"
+    : profile.qSpread === 0
+      ? String(profile.qMin)
+      : `${profile.qMin}–${profile.qMax}`;
+  return `<section class="analysis-card rate-control-card"><header><h3>Rate control &amp; bitrate profile</h3><span class="rc-badge">${escapeHtml(profile.rateControlMode)}</span></header><div class="rc-grid">
+    <div class="metric"><span>Rate control mode</span><b>${escapeHtml(profile.rateControlMode)}</b></div>
+    <div class="metric"><span>Timing / HRD</span><b>${escapeHtml(profile.timingHrdSummary)}</b></div>
+    <div class="metric"><span>Peak / avg bitrate</span><b>${escapeHtml(peakRatioText)}</b></div>
+    <div class="metric"><span>Frame size variation</span><b>${escapeHtml(sizeSpreadText)}</b></div>
+    <div class="metric"><span>${escapeHtml(profile.quantizerLabel)}</span><b>${escapeHtml(qRangeText)}</b></div>
+  </div></section>`;
+}
+
 function renderOverview(obu) {
   const total = Math.max(state.report.source.size, 1);
   const frames = state.report.frames;
@@ -1834,15 +2103,23 @@ function renderOverview(obu) {
     : state.frameChartMetric === "duration"
       ? `total ${formatDuration(statistics?.durationSeconds)}`
       : `avg ${formatBytes(Math.round(statistics?.frameSizeBytes?.average ?? 0))}`;
-  const frameChart = chartPoints.length ? `<section class="analysis-card frame-chart"><header><h3>${chartLabel}</h3><div class="chart-controls"><span>${chartSummary}${statistics?.pointsDownsampled ? " · sampled" : ""}</span><label>Metric <select data-frame-chart-metric><option value="size" ${state.frameChartMetric === "size" ? "selected" : ""}>Size</option><option value="bitrate" ${state.frameChartMetric === "bitrate" ? "selected" : ""}>Bitrate</option><option value="duration" ${state.frameChartMetric === "duration" ? "selected" : ""}>Duration</option></select></label></div></header><div class="chart-bars">${chartPoints.map((point) => {
-    const height = Math.max(3, (chartValue(point) / chartMaximum) * 100);
+  const formatChartAxis = (value) => {
+    if (state.frameChartMetric === "bitrate") return formatBitrate(value);
+    if (state.frameChartMetric === "duration") return formatDuration(value);
+    return formatBytes(Math.round(value));
+  };
+  const frameChart = chartPoints.length ? `<section class="analysis-card frame-chart"><header><h3>${chartLabel}</h3><div class="chart-controls"><span>${chartSummary}${statistics?.pointsDownsampled ? " · sampled" : ""}</span><label>Metric <select data-frame-chart-metric><option value="size" ${state.frameChartMetric === "size" ? "selected" : ""}>Size</option><option value="bitrate" ${state.frameChartMetric === "bitrate" ? "selected" : ""}>Bitrate</option><option value="duration" ${state.frameChartMetric === "duration" ? "selected" : ""}>Duration</option></select></label></div></header><div class="chart-plot"><div class="chart-y-axis" aria-hidden="true"><span>${escapeHtml(formatChartAxis(chartMaximum))}</span><span>${escapeHtml(formatChartAxis(chartMaximum / 2))}</span><span>0</span></div><div class="chart-bars">${chartPoints.map((point) => {
+    const ratio = chartValue(point) / chartMaximum;
+    const clampedRatio = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
+    const height = Math.max(2, clampedRatio * 100);
+    const barPx = Math.max(2, Math.round(clampedRatio * 120));
     const valueLabel = state.frameChartMetric === "bitrate"
       ? formatBitrate(point.bitrateBitsPerSecond)
       : state.frameChartMetric === "duration"
         ? formatDuration(point.durationSeconds)
         : formatBytes(point.sizeBytes);
-    return `<button type="button" data-overview-frame="${point.frameId}" class="chart-bar ${point.keyframe ? "keyframe" : ""} ${point.frameId === state.selectedFrameId ? "active" : ""}" style="--height:${height}%" title="Frame ${point.frameId} · ${point.frameType ?? "UNKNOWN"} · ${valueLabel} · GOP ${point.gopIndex ?? "—"}"><i></i><span>${point.frameId}</span></button>`;
-  }).join("")}</div></section>` : "";
+    return `<button type="button" data-overview-frame="${point.frameId}" class="chart-bar ${point.keyframe ? "keyframe" : ""} ${point.frameId === state.selectedFrameId ? "active" : ""}" data-css-bar-px="${barPx}px" data-css-height="${height.toFixed(1)}%" title="${escapeHtml(`Packet F${point.frameId} · ${point.frameType ?? "UNKNOWN"} · ${valueLabel} · GOP ${point.gopIndex ?? "—"}`)}"><span class="chart-bar-track"><i></i></span><span>${point.frameId}</span></button>`;
+  }).join("")}</div></div></section>` : "";
   const demux = state.report.provenance?.demux;
   const demuxImplementation = typeof demux === "string"
     ? demux
@@ -1860,10 +2137,11 @@ function renderOverview(obu) {
     ["Worker binary bytes", demux?.workerExecutable?.size ?? "—"],
   ])}</section>`;
   const typeLegend = frameTypes.length ? `<section class="analysis-card type-summary"><header><h3>Frame types</h3></header><div>${frameTypes.map(([name, count]) => `<span><i></i>${escapeHtml(name)} <b>${count}</b></span>`).join("")}</div></section>` : "";
-  return `<div class="overview">${frameChart}${typeLegend}${renderFrameStatisticsSummary(statistics)}<details class="analysis-disclosure"><summary>Engine and provenance</summary>${provenance}</details>${state.snapshotId ? `<details class="analysis-disclosure"><summary>Snapshots and advanced queries</summary>${renderSnapshotStore()}</details>` : ""}<details class="analysis-disclosure"><summary>OBU byte distribution</summary><section class="analysis-card"><header><h3>OBU byte map</h3><span>${formatBytes(total)}</span></header>${state.report.obus.map((record) => {
+  const rateControlCard = renderRateControlProfile(state.report, statistics);
+  return `<div class="overview">${frameChart}${rateControlCard}${typeLegend}${renderFrameStatisticsSummary(statistics)}<details class="analysis-disclosure"><summary>Engine and provenance</summary>${provenance}</details>${state.snapshotId ? `<details class="analysis-disclosure"><summary>Snapshots and advanced queries</summary>${renderSnapshotStore()}</details>` : ""}<details class="analysis-disclosure"><summary>OBU byte distribution</summary><section class="analysis-card"><header><h3>OBU byte map</h3><span>${formatBytes(total)}</span></header>${state.report.obus.map((record) => {
     const width = Math.max(.3, (record.byteRange.length / total) * 100);
     const active = record.obuId === obu?.obuId;
-    return `<div class="range-bar ${active ? "active" : ""}"><label>OBU ${record.obuId} · ${escapeHtml(record.type.name)}</label><div class="range-track"><div class="range-fill" style="width:${width}%;margin-left:${(record.byteRange.start / total) * 100}%"></div></div><output>${record.byteRange.length} B</output></div>`;
+    return `<div class="range-bar ${active ? "active" : ""}"><label>OBU ${record.obuId} · ${escapeHtml(record.type.name)}</label><div class="range-track"><div class="range-fill" data-css-width="${width}%" data-css-margin-left="${(record.byteRange.start / total) * 100}%"></div></div><output>${record.byteRange.length} B</output></div>`;
   }).join("")}</section></details></div>`;
 }
 
@@ -1882,7 +2160,7 @@ async function fingerprintBrowserFile(file) {
   const sampleBytes = 64 * 1024;
   const firstLength = Math.min(sampleBytes, file.size);
   const lastStart = Math.max(firstLength, file.size - sampleBytes);
-  const prefix = new TextEncoder().encode(`av1scope-source-v1\0${file.size}\0`);
+  const prefix = new TextEncoder().encode(`ova-source-v1\0${file.size}\0`);
   const first = new Uint8Array(await file.slice(0, firstLength).arrayBuffer());
   const last = new Uint8Array(await file.slice(lastStart).arrayBuffer());
   const input = new Uint8Array(prefix.length + first.length + last.length);
@@ -1909,7 +2187,7 @@ function inspectSnapshotRecord(record, collection) {
     : `<section class="property-group"><h4>On-demand syntax</h4><div class="preview-error">First use the Snapshot Store card to attach the verified source file</div></section>`;
   const frameInspection = collection !== "frames" ? ""
     : !state.health?.blockInspection?.enabled
-      ? `<section class="property-group"><h4>Block inspection</h4><div class="preview-error">Missing Native Inspection Worker；build the pinned libaom producer or configure an explicit path</div></section>`
+      ? `<section class="property-group"><h4>Block inspection</h4><div class="preview-error">Missing Native Inspection Worker; build the pinned libaom producer or configure an explicit path</div></section>`
       : !state.snapshotSourceFile
         ? `<section class="property-group"><h4>Block inspection</h4><div class="preview-error">Attach the verified source file first</div></section>`
         : `<section class="property-group" id="snapshot-frame-inspection"><h4>Block inspection</h4><p>Decode from the nearest random-access frame to Frame ${record.frameId}, Results are saved to a paged Block Overlay Snapshot. </p><button type="button" class="secondary-button" data-inspect-snapshot-frame="${record.frameId}">Inspect Frame ${record.frameId}</button></section>`;
@@ -1963,7 +2241,7 @@ async function inspectSnapshotFrame(record) {
       method: "POST",
       headers: {
         "content-type": "application/octet-stream",
-        ...(fingerprint ? { "x-av1scope-source-fingerprint": fingerprint } : {}),
+        ...(fingerprint ? { "x-ova-source-fingerprint": fingerprint } : {}),
       },
       body: new Blob(slices, { type: "application/octet-stream" }),
       signal: controller.signal,
@@ -2131,7 +2409,7 @@ async function exportDerivedSyntax(derivedSnapshotId) {
     }
     downloadBlob(
       new Blob([await response.text()], { type: "application/json" }),
-      `av1scope-derived-syntax-${derivedSnapshotId.slice(0, 12)}.json`,
+      `ova-derived-syntax-${derivedSnapshotId.slice(0, 12)}.json`,
     );
   } catch (error) {
     if (error.name !== "AbortError") showToast(`Derived syntax export failed: ${error.message}`);
@@ -2306,7 +2584,7 @@ async function exportSyntaxOverlay(overlaySnapshotId) {
     }
     downloadBlob(
       new Blob([await response.text()], { type: "application/json" }),
-      `av1scope-syntax-overlay-${overlaySnapshotId.slice(0, 12)}.json`,
+      `ova-syntax-overlay-${overlaySnapshotId.slice(0, 12)}.json`,
     );
   } catch (error) {
     if (error.name !== "AbortError") showToast(`Syntax Overlay export failed: ${error.message}`);
@@ -2501,6 +2779,7 @@ function renderViewport(obu, node) {
     elements.viewportContent.innerHTML = state.view === "hex"
       ? obu ? renderHex(obu, node) : `<div class="panel-empty"><p>Select OBU to inspect bytes</p></div>`
       : renderOverview(obu);
+    applyDataStyles(elements.viewportContent);
   }
   const tabs = [
     [elements.hexTab, "hex"],
@@ -2543,7 +2822,7 @@ async function renderHeaderTrace() {
       const { comparable, match, nativeValue } = compareTraceEntry(nativeFields, entry);
       if (match) matches += 1;
       if (comparable && !match) mismatches += 1;
-      const comparison = comparable ? `<span class="trace-compare ${match ? "match" : "mismatch"}" title="AV1Scope=${nativeValue}">${match ? "✓" : `≠ ${nativeValue}`}</span>` : "";
+      const comparison = comparable ? `<span class="trace-compare ${match ? "match" : "mismatch"}" title="OpenVideoAnalyzer=${nativeValue}">${match ? "✓" : `≠ ${nativeValue}`}</span>` : "";
       return `<div class="trace-row"><span>${entry.frameIndex === null ? "extra" : `F${entry.frameIndex}`}</span><b>${escapeHtml(entry.section)}</b><code>${escapeHtml(entry.name)}</code><em>bit ${entry.bitOffset}</em><output>${entry.value}</output>${comparison}</div>`;
     }).join("");
     elements.viewportContent.innerHTML = `<div class="trace-view"><div class="trace-provenance">Supplementary comparison · ffmpeg trace_headers · bit offset uses OBU relative offsets, not absolute file offsets</div><div class="trace-summary"><span>Comparable parser fields <b>${matches + mismatches}</b></span><span class="match">Matched <b>${matches}</b></span><span class="${mismatches ? "mismatch" : "match"}">Mismatched <b>${mismatches}</b></span></div>${rows || `<div class="preview-error">No fields for this frame: trace fields</div>`}</div>`;
@@ -2591,7 +2870,7 @@ function comparisonEnvelope(reference, candidate) {
 
 async function renderComparison() {
   if (!state.comparison) {
-    elements.viewportContent.innerHTML = `<div class="hero-empty"><span class="empty-icon">⇄</span><h1>Load a comparison stream</h1><p>Align by Frame ID  to compare decoded luma using MAE、PSNR、SSIM and the absolute difference distribution.</p><button class="secondary-button" id="inline-compare-button" type="button">Choose comparison stream</button></div>`;
+    elements.viewportContent.innerHTML = `<div class="hero-empty"><span class="empty-icon">⇄</span><h1>Load a comparison stream</h1><p>Align by Frame ID to compare decoded luma using MAE, PSNR, SSIM, and the absolute difference distribution.</p><button class="secondary-button" id="inline-compare-button" type="button">Choose comparison stream</button></div>`;
     elements.viewportContent.querySelector("#inline-compare-button").addEventListener("click", () => elements.compareInput.click());
     return;
   }
@@ -2610,8 +2889,9 @@ async function renderComparison() {
       return;
     }
     const maxCount = Math.max(...value.differenceHistogram, 1);
-    const bars = value.differenceHistogram.map((count, difference) => `<i style="--height:${Math.max(.5, count / maxCount * 100)}%" title="|ΔY|=${difference}: ${count}"></i>`).join("");
-    elements.viewportContent.innerHTML = `<div class="compare-view"><div class="compare-heading"><div><span>REFERENCE</span><b>${escapeHtml(state.file.name)}</b></div><strong>Frame ${frameId}</strong><div><span>CANDIDATE</span><b>${escapeHtml(state.comparison.file.name)}</b></div></div><section class="wipe-card"><div class="wipe-stage"><img src="${previews.referenceUrl}" alt="Reference Frame ${frameId}"><div class="wipe-candidate" style="--wipe:50%"><img src="${previews.candidateUrl}" alt="Candidate Frame ${frameId}"></div><span class="wipe-line" style="--wipe:50%"></span></div><label>Wipe position <input id="wipe-slider" type="range" min="0" max="100" value="50"></label></section><section class="metric-grid compare-metrics"><div class="metric"><span>Y-PSNR</span><b>${value.psnr === null ? "∞" : value.psnr.toFixed(3)} dB</b></div><div class="metric"><span>Global SSIM</span><b>${value.ssim.toFixed(6)}</b></div><div class="metric"><span>MAE</span><b>${value.mae.toFixed(4)}</b></div><div class="metric"><span>Max |ΔY|</span><b>${value.maximumAbsoluteError}</b></div></section><section class="analysis-card"><header><h3>Absolute luma difference</h3><span>${value.identical ? "Identical pixels" : `${value.pixelCount} pixels`}</span></header><div class="difference-histogram">${bars}</div><div class="difference-axis"><span>0</span><span>64</span><span>128</span><span>192</span><span>255</span></div></section><p class="metric-note">SSIM uses global frame statistics. Record the metric version and color/bit-depth conversion settings for formal reports.</p></div>`;
+    const bars = value.differenceHistogram.map((count, difference) => `<i data-css-height="${Math.max(.5, count / maxCount * 100)}%" title="|ΔY|=${difference}: ${count}"></i>`).join("");
+    elements.viewportContent.innerHTML = `<div class="compare-view"><div class="compare-heading"><div><span>REFERENCE</span><b>${escapeHtml(state.file.name)}</b></div><strong>Frame ${frameId}</strong><div><span>CANDIDATE</span><b>${escapeHtml(state.comparison.file.name)}</b></div></div><section class="wipe-card"><div class="wipe-stage"><img src="${previews.referenceUrl}" alt="Reference Frame ${frameId}"><div class="wipe-candidate" data-css-wipe="50%"><img src="${previews.candidateUrl}" alt="Candidate Frame ${frameId}"></div><span class="wipe-line" data-css-wipe="50%"></span></div><label>Wipe position <input id="wipe-slider" type="range" min="0" max="100" value="50"></label></section><section class="metric-grid compare-metrics"><div class="metric"><span>Y-PSNR</span><b>${value.psnr === null ? "∞" : value.psnr.toFixed(3)} dB</b></div><div class="metric"><span>Global SSIM</span><b>${value.ssim.toFixed(6)}</b></div><div class="metric"><span>MAE</span><b>${value.mae.toFixed(4)}</b></div><div class="metric"><span>Max |ΔY|</span><b>${value.maximumAbsoluteError}</b></div></section><section class="analysis-card"><header><h3>Absolute luma difference</h3><span>${value.identical ? "Identical pixels" : `${value.pixelCount} pixels`}</span></header><div class="difference-histogram">${bars}</div><div class="difference-axis"><span>0</span><span>64</span><span>128</span><span>192</span><span>255</span></div></section><p class="metric-note">SSIM uses global frame statistics. Record the metric version and color/bit-depth conversion settings for formal reports.</p></div>`;
+    applyDataStyles(elements.viewportContent);
     elements.viewportContent.querySelector("#wipe-slider").addEventListener("input", (event) => {
       const wipe = `${event.target.value}%`;
       elements.viewportContent.querySelector(".wipe-candidate").style.setProperty("--wipe", wipe);
@@ -2691,7 +2971,7 @@ function formatPercent(value) {
 
 function renderBlockDistribution(title, distribution, maximumItems = 8) {
   const items = distribution.items.slice(0, maximumItems);
-  const rows = items.map((item) => `<div class="block-stat-row" title="${escapeHtml(`${item.count} records · ${formatPercent(item.areaRatio)} of known record-area`)}"><span>${escapeHtml(item.label)}</span><i><b style="--bar:${Math.max(1, (item.areaRatio ?? 0) * 100)}%"></b></i><output>${item.count.toLocaleString()} · ${formatPercent(item.areaRatio)}</output></div>`).join("");
+  const rows = items.map((item) => `<div class="block-stat-row" title="${escapeHtml(`${item.count} records · ${formatPercent(item.areaRatio)} of known record-area`)}"><span>${escapeHtml(item.label)}</span><i><b data-css-bar="${Math.max(1, (item.areaRatio ?? 0) * 100)}%"></b></i><output>${item.count.toLocaleString()} · ${formatPercent(item.areaRatio)}</output></div>`).join("");
   const truncated = distribution.items.length > maximumItems
     ? `<small>Top ${maximumItems} / ${distribution.items.length} values</small>` : "";
   return `<section class="block-stat-card"><header><h4>${escapeHtml(title)}</h4><span>known ${distribution.knownCount.toLocaleString()} · missing ${distribution.missingCount.toLocaleString()}</span></header>${rows || `<div class="block-stat-empty">No produced values</div>`}${truncated}</section>`;
@@ -2705,7 +2985,7 @@ function renderBlockStatisticsPanel(statistics, motionLegend = "") {
   const qindex = statistics.qindex;
   const coefficients = statistics.coefficients;
   const qMaximum = Math.max(...statistics.qindexHistogram.bins.map(({ area }) => area), 1);
-  const qHistogram = statistics.qindexHistogram.bins.map((bin) => `<i style="--height:${Math.max(bin.area ? 3 : 0, bin.area / qMaximum * 100)}%" title="Q ${bin.minimum}–${bin.maximum}: ${bin.count} records · ${formatPercent(bin.areaRatio)} known record-area"><b></b><span>${bin.minimum}</span></i>`).join("");
+  const qHistogram = statistics.qindexHistogram.bins.map((bin) => `<i data-css-height="${Math.max(bin.area ? 3 : 0, bin.area / qMaximum * 100)}%" title="Q ${bin.minimum}–${bin.maximum}: ${bin.count} records · ${formatPercent(bin.areaRatio)} known record-area"><b></b><span>${bin.minimum}</span></i>`).join("");
   return `<details class="block-statistics-panel"><summary><span>Block statistics · luma</span><small>Coverage, QIndex and coding distribution</small></summary>
     <div class="block-stat-metrics">
       <div><span>Luma records</span><b>${statistics.lumaRecordCount.toLocaleString()}</b><small>${statistics.nonLumaRecordCount.toLocaleString()} non-luma excluded</small></div>
@@ -2730,9 +3010,10 @@ function renderBlockStatisticsPanel(statistics, motionLegend = "") {
 async function renderFramePreview() {
   const target = picturePreviewTarget();
   const { frameId, cacheKey, previewIndex } = target;
+  const codec = reportCodec(state.report);
   releaseBlockRenderer();
   if (frameId === null) {
-    elements.viewportContent.innerHTML = `<div class="preview-error">Raw OBU streams have no decodable container frames</div>`;
+    elements.viewportContent.innerHTML = `<div class="preview-error">Raw ${escapeHtml(codecUnitLabel(codec))} streams have no decodable container frames</div>`;
     return;
   }
   const pictureControls = pictureControlsMarkup(target);
@@ -2741,29 +3022,122 @@ async function renderFramePreview() {
     bindPictureControl();
     return;
   }
-  const cached = state.previews.get(cacheKey);
+  const frameOverlay = selectedPictureOverlay(frameId);
+  const hasBlocks = (frameOverlay?.blocks.length ?? 0) > 0;
+  const useFfmpegMv = codec === "h264" && !hasBlocks && state.analysisMode === "simple-motion";
+  const activeCacheKey = useFfmpegMv ? `mv:${cacheKey}` : cacheKey;
+  const cached = state.previews.get(activeCacheKey);
   if (cached?.status === "ready") {
     const frame = state.report.frames.find(({ frameId: id }) => id === frameId);
     const displaySummary = target.picture?.summary ?? displayedFrameSummary(state.report, frame);
     const width = displaySummary.frameWidth ?? state.report.container?.width ?? 1;
     const height = displaySummary.frameHeight ?? state.report.container?.height ?? 1;
-    const use128 = state.report.syntaxNodes.find(({ path }) => path === "sequence_header.use_128x128_superblock")?.value === 1;
-    const sbSize = use128 ? 128 : 64;
-    const lines = [];
-    for (let x = sbSize; x < width; x += sbSize) lines.push(`<line x1="${x}" y1="0" x2="${x}" y2="${height}"></line>`);
-    for (let y = sbSize; y < height; y += sbSize) lines.push(`<line x1="0" y1="${y}" x2="${width}" y2="${y}"></line>`);
-    const grid = `<svg class="superblock-grid ${state.showSuperblockGrid ? "" : "hidden"}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true"><rect x=".5" y=".5" width="${Math.max(0, width - 1)}" height="${Math.max(0, height - 1)}"></rect>${lines.join("")}</svg>`;
-    const frameOverlay = selectedPictureOverlay(frameId);
-    const hasBlocks = (frameOverlay?.blocks.length ?? 0) > 0;
-    const blocks = hasBlocks ? `<canvas class="block-overlay" width="${width}" height="${height}" aria-label="Coding blocks and motion vectors"></canvas>` : "";
-    const modes = analysisModes(frameOverlay?.blocks ?? [], overlaySupportsFeature);
+
+    let sbSize = 64;
+    let cuLabel = "SB";
+    let tileLayout = null;
+    let sliceLayout = null;
+    let sliceBoundaryMarkup = "";
+    let sliceList = [];
+
+    if (codec === "h264") {
+      const h264Grid = computeH264SliceGridLayout(displaySummary, width, height);
+      sbSize = h264Grid?.mbSize ?? 16;
+      cuLabel = "MB";
+      sliceLayout = h264Grid;
+      sliceList = h264Grid?.slices ?? [];
+      sliceBoundaryMarkup = (h264Grid?.boundaryPaths ?? []).map((path) => {
+        const pts = path.points.map((pt) => `${pt.x},${pt.y}`).join(" ");
+        return `<polyline points="${pts}"></polyline>`;
+      }).join("");
+    } else if (codec === "hevc") {
+      const hevcGrid = computeHevcGridLayout(displaySummary, width, height);
+      sbSize = hevcGrid?.ctuSize ?? (displaySummary.codingUnitSize ?? state.report.syntaxNodes.find(({ path }) => path === "sps.ctu_size")?.value ?? 64);
+      cuLabel = "CTU";
+      tileLayout = hevcGrid?.tileLayout ?? null;
+      sliceList = hevcGrid?.tileLayout?.slices ?? [];
+      if (sliceList.length > 1) {
+        sliceBoundaryMarkup = sliceList.slice(1).map((slice) => {
+          if (slice.ctuCol === 0) {
+            return `<line x1="0" y1="${slice.y}" x2="${width}" y2="${slice.y}"></line>`;
+          }
+          const yBottom = Math.min(height, slice.y + sbSize);
+          return `<polyline points="0,${yBottom} ${slice.x},${yBottom} ${slice.x},${slice.y} ${width},${slice.y}"></polyline>`;
+        }).join("");
+      }
+    } else if (codec === "vp9") {
+      sbSize = 64;
+      cuLabel = "SB";
+      tileLayout = computeVp9TileGridLayout(displaySummary, width, height);
+    } else {
+      const use128 = state.report.syntaxNodes.find(({ path }) => path === "sequence_header.use_128x128_superblock")?.value === 1;
+      sbSize = use128 ? 128 : 64;
+      cuLabel = "SB";
+      const tileInfo = resolveTileSummary(state.report, frame, displaySummary);
+      tileLayout = computeTileGridLayout(tileInfo.summary, width, height, sbSize, { tileByteSizes: tileInfo.tileByteSizes });
+    }
+
+    const hasSliceOverlay = sliceList.length > 1 || (codec === "h264" && sliceList.length > 0);
+    const hasPartitionOverlay = Boolean(tileLayout || sliceLayout || codec !== "av1");
+    const hasFfmpegMotion = codec === "h264" && !hasBlocks && state.health?.capabilities?.framePreview !== false;
+    const modes = analysisModes(frameOverlay?.blocks ?? [], overlaySupportsFeature, {
+      codec,
+      hasPartitionOverlay,
+      hasFfmpegMotion,
+    });
     let activeMode = modes.find(({ id }) => id === state.analysisMode);
     if (!activeMode?.available) activeMode = modes.find(({ id }) => id === "yuv");
     if (activeMode.id !== "info-overlays" || !["qindex", "quant-delta"].includes(state.overlayLayer)) state.overlayLayer = activeMode.layer;
     const layerFeatures = { mode: "mode", partition: null, none: null, qindex: "qindex", "quant-delta": "qindex", coefficients: "coefficient", motion: "motion-vector" };
-    if (!(state.overlayLayer in layerFeatures) || (layerFeatures[state.overlayLayer] !== null && !overlaySupportsFeature(layerFeatures[state.overlayLayer]))) {
+    if (hasBlocks && (!(state.overlayLayer in layerFeatures) || (layerFeatures[state.overlayLayer] !== null && !overlaySupportsFeature(layerFeatures[state.overlayLayer])))) {
       state.overlayLayer = "partition";
     }
+
+    const showCuInitially = hasBlocks
+      ? (state.overlayLayer !== "none" && state.showSuperblockGrid)
+      : (activeMode.id === "coding-flow" ? (state.showPartitionGrid ?? true) : (activeMode.id === "yuv" && state.showSuperblockGrid));
+    const lines = [];
+    for (let x = sbSize; x < width; x += sbSize) lines.push(`<line x1="${x}" y1="0" x2="${x}" y2="${height}"></line>`);
+    for (let y = sbSize; y < height; y += sbSize) lines.push(`<line x1="0" y1="${y}" x2="${width}" y2="${y}"></line>`);
+    const grid = `<svg class="superblock-grid ${showCuInitially ? "" : "hidden"}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true"><rect x=".5" y=".5" width="${Math.max(0, width - 1)}" height="${Math.max(0, height - 1)}"></rect>${lines.join("")}</svg>`;
+    const blocks = hasBlocks ? `<canvas class="block-overlay" width="${width}" height="${height}" aria-label="Coding blocks and motion vectors"></canvas>` : "";
+
+    const isTileGridVisible = () => Boolean(tileLayout) && !useFfmpegMv && (state.overlayLayer === "none" ? state.showTileGridInYuv : state.showTileGrid);
+    const tileVisibleInitially = isTileGridVisible();
+    const tileGridLines = tileLayout ? [
+      ...tileLayout.verticalLines.map((x) => `<line x1="${x}" y1="0" x2="${x}" y2="${height}"></line>`),
+      ...tileLayout.horizontalLines.map((y) => `<line x1="0" y1="${y}" x2="${width}" y2="${y}"></line>`),
+    ] : [];
+    const tileGrid = tileLayout
+      ? `<svg class="tile-grid ${tileVisibleInitially ? "" : "hidden"}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true"><rect x="1" y="1" width="${Math.max(0, width - 2)}" height="${Math.max(0, height - 2)}"></rect>${tileGridLines.join("")}</svg>`
+      : "";
+    const tileBadges = tileLayout
+      ? `<div class="tile-badges ${tileVisibleInitially ? "" : "hidden"}" aria-hidden="true">${tileLayout.tiles.map((tile) => {
+        const sizeNote = tileLayout.tileCount <= 16 && Number.isFinite(tile.byteSize) ? ` · ${formatBytes(tile.byteSize)}` : "";
+        return `<span class="tile-badge" data-css-left="${(tile.x / width * 100).toFixed(4)}%" data-css-top="${(tile.y / height * 100).toFixed(4)}%">T${tile.tileIndex}${escapeHtml(sizeNote)}</span>`;
+      }).join("")}</div>`
+      : "";
+    const tileToggleMarkup = tileLayout
+      ? `<label class="overlay-toggle"><input id="tile-grid-toggle" type="checkbox" ${tileVisibleInitially ? "checked" : ""}> Tile grid (${tileLayout.tileCols}×${tileLayout.tileRows})</label>`
+      : "";
+
+    const isSliceGridVisible = () => hasSliceOverlay && !useFfmpegMv && (state.overlayLayer === "none" ? Boolean(state.showSliceGridInYuv) : (state.showSliceGrid ?? true));
+    const sliceVisibleInitially = isSliceGridVisible();
+    const sliceGrid = hasSliceOverlay && sliceBoundaryMarkup
+      ? `<svg class="slice-grid ${sliceVisibleInitially ? "" : "hidden"}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">${sliceBoundaryMarkup}</svg>`
+      : "";
+    const sliceBadges = hasSliceOverlay
+      ? `<div class="slice-badges ${sliceVisibleInitially ? "" : "hidden"}" aria-hidden="true">${sliceList.slice(0, 32).map((slice) => {
+        const detail = sliceList.length <= 16
+          ? `${slice.sliceType ? ` · ${slice.sliceType}` : ""}${Number.isFinite(slice.sliceQp) ? ` · QP ${slice.sliceQp}` : ""}`
+          : "";
+        return `<span class="slice-badge" data-css-left="${(slice.x / width * 100).toFixed(4)}%" data-css-top="${(slice.y / height * 100).toFixed(4)}%">S${slice.sliceIndex}${escapeHtml(detail)}</span>`;
+      }).join("")}</div>`
+      : "";
+    const sliceToggleMarkup = hasSliceOverlay
+      ? `<label class="overlay-toggle"><input id="slice-grid-toggle" type="checkbox" ${sliceVisibleInitially ? "checked" : ""}> Slices (${sliceList.length})</label>`
+      : "";
+
     const layerOption = (value, label) => {
       const available = (layerFeatures[value] === null || overlaySupportsFeature(layerFeatures[value]))
         && (value !== "quant-delta" || frameOverlay?.blocks.some((block) => Number.isFinite(block.quantDelta)));
@@ -2797,29 +3171,58 @@ async function renderFramePreview() {
       <label>MV opacity <input id="mv-opacity" type="range" min="10" max="100" value="${Math.round(state.motionVectorOpacity * 100)}" ${hasMotionVectors ? "" : "disabled"}></label>
       <label>Min magnitude <select id="mv-minimum" ${hasMotionVectors ? "" : "disabled"}>${[0, 0.25, 0.5, 1, 2, 4].map((value) => `<option value="${value}" ${state.motionVectorMinimumMagnitude === value ? "selected" : ""}>${value} px</option>`).join("")}</select></label>
     </div></details>` : "";
+
+    const structuralLegendItems = [];
+    if (!hasBlocks && activeMode.id === "coding-flow") {
+      if (showCuInitially) structuralLegendItems.push(`<span>${sbSize}×${sbSize} ${escapeHtml(cuLabel)} grid<i class="partition-legend-swatch cu"></i></span>`);
+      if (tileLayout && tileVisibleInitially) structuralLegendItems.push(`<span>Tile boundaries (${tileLayout.tileCols}×${tileLayout.tileRows})<i class="partition-legend-swatch tile"></i></span>`);
+      if (hasSliceOverlay && sliceVisibleInitially) structuralLegendItems.push(`<span>Slice boundaries (${sliceList.length})<i class="partition-legend-swatch slice"></i></span>`);
+    }
+    const structuralLegend = structuralLegendItems.length
+      ? `<div class="block-layer-legend">${structuralLegendItems.join("")}</div>`
+      : "";
+
     const motionReferences = motionSummary ? Object.entries(motionSummary.referenceSlotCounts)
-      .map(([slot, count], index) => `<span><i style="--mv-color:${motionVectorColorCss(Number(slot), index)}"></i>Ref ${slot} <b>${count}</b></span>`).join("") : "";
+      .map(([slot, count], index) => `<span><i data-css-mv-color="${motionVectorColorCss(Number(slot), index)}"></i>Ref ${slot} <b>${count}</b></span>`).join("") : "";
     const motionLegend = hasBlocks && motionFeatureAvailable ? `<div class="motion-vector-summary"><div><span>MV <b>${motionSummary.vectorCount}</b></span><span>Compound <b>${motionSummary.compoundBlockCount}</b></span><span>Zero <b>${motionSummary.zeroVectorCount}</b></span><span>Mean <b>${formatMotionPixels(motionSummary.meanMagnitudePixels)}</b></span><span>Max <b>${formatMotionPixels(motionSummary.maximumMagnitudePixels)}</b></span>${motionSummary.unknownPrecisionCount ? `<span class="warning">Unknown precision <b>${motionSummary.unknownPrecisionCount}</b></span>` : ""}</div><div class="motion-reference-legend">${motionReferences || "No reference slots"}</div></div>` : "";
     const blockStatisticsPanel = blockStatistics ? renderBlockStatisticsPanel(blockStatistics, motionLegend) : "";
     const visibleBlockCount = blockStatistics?.filterCounts[state.blockVisibilityFilter] ?? 0;
-    const noBlocksMessage = target.picture?.hidden
-      ? "Block data unavailable for this picture. Hidden-picture overlays have not been exported."
-      : state.report.blockInspection?.status === "failed"
-      ? `${state.report.blockInspection.reason} (${state.report.blockInspection.code})`
-      : state.report.blockInspection?.status === "ready"
-        ? displaySummary.showExistingFrame
-          ? `This frame reuses reference slot ${displaySummary.frameToShowMapIdx}; block records for the reused picture are unavailable.`
-          : "No new block records for this frame. Select another frame to inspect coding blocks."
-        : "Block inspection is disabled. Configure libaom inspection and reopen the stream, or import block data from Tools.";
-    elements.viewportContent.innerHTML = `<div class="frame-preview">${pictureControls}<div class="preview-scroll"><div class="preview-stage"><img src="${cached.url}" alt="${escapeHtml(target.label)} decoded preview">${grid}${blocks}</div></div><div class="preview-caption"><span>${width}×${height}</span><label class="overlay-toggle"><input id="sb-grid-toggle" type="checkbox" ${state.showSuperblockGrid ? "checked" : ""}> ${sbSize}×${sbSize} SB grid</label></div>${layerControls}<div class="overlay-note">${hasBlocks ? `<span id="block-visible-count">${visibleBlockCount}</span> / ${frameOverlay.blocks.length} blocks visible` : escapeHtml(noBlocksMessage)}</div>${blockStatisticsPanel}</div>`;
+    const noBlocksMessage = codec !== "av1"
+      ? `${codecDisplayName(codec)} structural inspection active${useFfmpegMv ? " · FFmpeg codecview motion vectors" : tileLayout ? ` · ${tileLayout.tileCols}×${tileLayout.tileRows} tiles` : sliceList.length ? ` · ${sliceList.length} slice${sliceList.length === 1 ? "" : "s"}` : ""}.`
+      : target.picture?.hidden
+        ? "Block data unavailable for this picture. Hidden-picture overlays have not been exported."
+        : state.report.blockInspection?.status === "failed"
+          ? `${state.report.blockInspection.reason} (${state.report.blockInspection.code})`
+          : state.report.blockInspection?.status === "ready"
+            ? displaySummary.showExistingFrame
+              ? `This frame reuses reference slot ${displaySummary.frameToShowMapIdx}; block records for the reused picture are unavailable.`
+              : "No new block records for this frame. Select another frame to inspect coding blocks."
+            : "Block inspection is disabled. Configure libaom inspection and reopen the stream, or import block data from Tools.";
+    elements.viewportContent.innerHTML = `<div class="frame-preview">${pictureControls}<div class="preview-scroll"><div class="preview-stage"><img src="${cached.url}" alt="${escapeHtml(target.label)} decoded preview">${grid}${blocks}${tileGrid}${tileBadges}${sliceGrid}${sliceBadges}</div></div><div class="preview-caption"><span>${width}×${height}</span><label class="overlay-toggle"><input id="sb-grid-toggle" type="checkbox" ${showCuInitially ? "checked" : ""}> ${sbSize}×${sbSize} ${escapeHtml(cuLabel)} grid</label>${tileToggleMarkup}${sliceToggleMarkup}</div>${layerControls}${structuralLegend}<div class="overlay-note">${hasBlocks ? `<span id="block-visible-count">${visibleBlockCount}</span> / ${frameOverlay.blocks.length} blocks visible` : escapeHtml(noBlocksMessage)}</div>${blockStatisticsPanel}</div>`;
+    applyDataStyles(elements.viewportContent);
     bindPictureControl();
     const stage = elements.viewportContent.querySelector(".preview-stage");
     stage.style.aspectRatio = `${width} / ${height}`;
     const fitWidth = `min(100%, ${width / height * 65}vh, ${width / height * 600}px)`;
     stage.style.width = state.previewZoom === "fit" ? fitWidth : `${width * Number(state.previewZoom)}px`;
-    stage.parentElement.insertAdjacentHTML("beforebegin", `<div class="preview-toolbar"><label>Mode <select id="analysis-mode">${modes.map((mode) => `<option value="${mode.id}" ${mode.id === activeMode.id ? "selected" : ""} ${mode.available ? "" : "disabled"} title="${escapeHtml(mode.note)}">${mode.label}${mode.available ? "" : " — unavailable"}</option>`).join("")}</select></label><label>Zoom <select id="preview-zoom">${previewZoomOptions()}</select></label><button id="preview-reset" class="secondary-button" type="button">Reset view</button><span>Wheel to zoom · Drag to pan · Click to inspect · Double-click to fit</span></div><p class="mode-description">${activeMode.id !== state.analysisMode ? "Requested mode has no data for this frame. Showing the decoded picture. " : ""}${escapeHtml(activeMode.note)}</p>`);
-    elements.viewportContent.querySelector("#analysis-mode").addEventListener("change", (event) => {
-      const mode = modes.find(({ id }) => id === event.target.value);
+    const vpaTabModes = [
+      ["yuv", "YUV"],
+      ["coding-flow", "Partition"],
+      ["predictions", "Prediction"],
+      ["simple-motion", "Motion (MV)"],
+      ["info-overlays", "QP"],
+      ["residuals", "Residuals"],
+    ];
+    const modeById = new Map(modes.map((mode) => [mode.id, mode]));
+    const modePills = `<div class="vpa-mode-tabs" role="tablist" aria-label="Analysis mode">${vpaTabModes.map(([id, label]) => {
+      const mode = modeById.get(id);
+      const available = Boolean(mode?.available);
+      const selected = activeMode.id === id;
+      return `<button type="button" role="tab" class="vpa-mode-tab ${selected ? "active" : ""}" data-vpa-mode="${id}" aria-selected="${selected}" ${available ? "" : "disabled"} title="${escapeHtml(mode?.note ?? label)}">${label}</button>`;
+    }).join("")}</div>`;
+    stage.parentElement.insertAdjacentHTML("beforebegin", `<div class="preview-toolbar">${modePills}<label hidden>Mode <select id="analysis-mode">${modes.map((mode) => `<option value="${mode.id}" ${mode.id === activeMode.id ? "selected" : ""} ${mode.available ? "" : "disabled"} title="${escapeHtml(mode.note)}">${mode.label}${mode.available ? "" : " — unavailable"}</option>`).join("")}</select></label><label>Zoom <select id="preview-zoom" title="Wheel to zoom · Drag to pan · Double-click to fit">${previewZoomOptions()}</select></label><button id="preview-reset" class="secondary-button" type="button" title="Reset zoom and pan">Reset</button></div>${(hasBlocks || hasPartitionOverlay || useFfmpegMv) && activeMode.id !== "yuv" ? `<p class="mode-description">${escapeHtml(activeMode.note)}</p>` : ""}`);
+    const applyModeChange = (modeId) => {
+      const mode = modes.find(({ id }) => id === modeId);
       if (!mode?.available) return;
       state.analysisMode = mode.id;
       state.showMotionVectors = mode.id === "simple-motion";
@@ -2827,15 +3230,47 @@ async function renderFramePreview() {
       renderFramePreview();
       const obu = selectedObu();
       if (obu) renderInspector(obu, selectedNode(), state.selectedBlock);
+    };
+    elements.viewportContent.querySelector("#analysis-mode").addEventListener("change", (event) => {
+      applyModeChange(event.target.value);
+    });
+    elements.viewportContent.querySelectorAll("[data-vpa-mode]").forEach((button) => {
+      button.addEventListener("click", () => applyModeChange(button.dataset.vpaMode));
     });
     elements.viewportContent.querySelector("#preview-zoom").addEventListener("change", (event) => {
       state.previewPanCleanup?.zoomTo(event.target.value);
     });
     elements.viewportContent.querySelector("#sb-grid-toggle").addEventListener("change", (event) => {
-      state.showSuperblockGrid = event.target.checked;
-      elements.viewportContent.querySelector(".superblock-grid").classList.toggle("hidden", !state.showSuperblockGrid);
+      const checked = event.target.checked;
+      if (!hasBlocks && activeMode.id === "coding-flow") state.showPartitionGrid = checked;
+      else state.showSuperblockGrid = checked;
+      elements.viewportContent.querySelector(".superblock-grid").classList.toggle("hidden", !checked);
     });
-    if (hasBlocks) setupBlockOverlay(frameOverlay.blocks, width, height, hasMotionVectors);
+    const syncTileOverlayVisibility = () => {
+      const visible = isTileGridVisible();
+      elements.viewportContent.querySelector(".tile-grid")?.classList.toggle("hidden", !visible);
+      elements.viewportContent.querySelector(".tile-badges")?.classList.toggle("hidden", !visible);
+      const toggle = elements.viewportContent.querySelector("#tile-grid-toggle");
+      if (toggle) toggle.checked = visible;
+    };
+    elements.viewportContent.querySelector("#tile-grid-toggle")?.addEventListener("change", (event) => {
+      if (state.overlayLayer === "none") state.showTileGridInYuv = event.target.checked;
+      else state.showTileGrid = event.target.checked;
+      syncTileOverlayVisibility();
+    });
+    const syncSliceOverlayVisibility = () => {
+      const visible = isSliceGridVisible();
+      elements.viewportContent.querySelector(".slice-grid")?.classList.toggle("hidden", !visible);
+      elements.viewportContent.querySelector(".slice-badges")?.classList.toggle("hidden", !visible);
+      const toggle = elements.viewportContent.querySelector("#slice-grid-toggle");
+      if (toggle) toggle.checked = visible;
+    };
+    elements.viewportContent.querySelector("#slice-grid-toggle")?.addEventListener("change", (event) => {
+      if (state.overlayLayer === "none") state.showSliceGridInYuv = event.target.checked;
+      else state.showSliceGrid = event.target.checked;
+      syncSliceOverlayVisibility();
+    });
+    if (hasBlocks) setupBlockOverlay(frameOverlay.blocks, width, height, hasMotionVectors, { tileLayout, sbSize, syncTileOverlayVisibility });
     const previewViewport = elements.viewportContent.querySelector(".preview-scroll");
     previewViewport.tabIndex = 0;
     previewViewport.setAttribute("aria-label", "Frame viewer. Wheel or +/- to zoom. Drag or arrow keys to pan. Home centers; 0 or double-click fits the picture.");
@@ -2861,13 +3296,16 @@ async function renderFramePreview() {
     bindPictureControl();
     return;
   }
-  elements.viewportContent.innerHTML = `${pictureControls}<div class="preview-loading"><span class="spinner"></span><p>Decoding ${escapeHtml(target.label)}</p></div>`;
+  elements.viewportContent.innerHTML = `${pictureControls}<div class="preview-loading"><span class="spinner"></span><p>Decoding ${escapeHtml(target.label)}${useFfmpegMv ? " (motion vectors)" : ""}</p></div>`;
   bindPictureControl();
   if (cached?.status === "loading") return;
-  state.previews.set(cacheKey, { status: "loading" });
+  state.previews.set(activeCacheKey, { status: "loading" });
   const controller = replaceController("preview");
   try {
-    const response = await fetch(`/api/preview?frame=${previewIndex}`, {
+    const queryUrl = useFfmpegMv
+      ? `/api/preview?frame=${previewIndex}&overlay=mv`
+      : `/api/preview?frame=${previewIndex}`;
+    const response = await fetch(queryUrl, {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: state.bytes,
@@ -2880,18 +3318,25 @@ async function renderFramePreview() {
     const blob = await response.blob();
     if (state.controllers.get("preview") !== controller) return;
     const url = URL.createObjectURL(blob);
-    state.previews.set(cacheKey, { status: "ready", url });
+    state.previews.set(activeCacheKey, { status: "ready", url });
+    if (!useFfmpegMv) applyTimelineThumbnails();
   } catch (error) {
     if (state.controllers.get("preview") !== controller) return;
-    if (error.name === "AbortError") state.previews.delete(cacheKey);
-    else state.previews.set(cacheKey, { status: "error", message: error.message });
+    if (error.name === "AbortError") state.previews.delete(activeCacheKey);
+    else state.previews.set(activeCacheKey, { status: "error", message: error.message });
   } finally {
     if (state.controllers.get("preview") === controller) state.controllers.delete("preview");
   }
   if (state.view === "frame" && picturePreviewTarget().cacheKey === cacheKey) renderFramePreview();
 }
 
-function setupBlockOverlay(blocks, width, height, motionVectorsAvailable = false) {
+function setupBlockOverlay(
+  blocks,
+  width,
+  height,
+  motionVectorsAvailable = false,
+  { tileLayout = null, sbSize = 64, syncTileOverlayVisibility = null } = {},
+) {
   releaseBlockRenderer();
   const canvas = elements.viewportContent.querySelector(".block-overlay");
   if (!canvas) return;
@@ -3052,7 +3497,22 @@ function setupBlockOverlay(blocks, width, height, motionVectorsAvailable = false
     const paint = () => {
       if (state.blockRenderer !== renderer) return;
       legend.innerHTML = "";
-      for (const { label, color } of blockLayerLegend(state.overlayLayer)) {
+      const legendEntries = [...blockLayerLegend(state.overlayLayer)];
+      if (state.overlayLayer === "partition") {
+        if (tileLayout && state.showTileGrid) {
+          legendEntries.push({
+            label: `Tile boundaries (${tileLayout.tileCols}×${tileLayout.tileRows})`,
+            color: "#ffb703",
+          });
+        }
+        if (state.showSuperblockGrid) {
+          legendEntries.push({
+            label: `Superblock grid (${sbSize}×${sbSize})`,
+            color: "#35d4ba",
+          });
+        }
+      }
+      for (const { label, color } of legendEntries) {
         const item = document.createElement("span");
         item.textContent = label;
         if (color) { const swatch = document.createElement("i"); swatch.style.background = color; item.append(swatch); }
@@ -3066,6 +3526,7 @@ function setupBlockOverlay(blocks, width, height, motionVectorsAvailable = false
       gridToggle.disabled = state.overlayLayer === "none";
       gridToggle.checked = state.overlayLayer !== "none" && state.showSuperblockGrid;
       elements.viewportContent.querySelector(".superblock-grid").classList.toggle("hidden", state.overlayLayer === "none" || !state.showSuperblockGrid);
+      syncTileOverlayVisibility?.();
       renderer.render(visibleBlocks, {
       layer: state.overlayLayer,
       showBorders: state.overlayLayer === "motion" ? false : state.showBlockBorders,
@@ -3087,6 +3548,8 @@ function setupBlockOverlay(blocks, width, height, motionVectorsAvailable = false
       state.showBlockBorders = event.target.checked;
       paint();
     });
+    elements.viewportContent.querySelector("#sb-grid-toggle")?.addEventListener("change", () => paint());
+    elements.viewportContent.querySelector("#tile-grid-toggle")?.addEventListener("change", () => paint());
     elements.viewportContent.querySelector("#block-layer").addEventListener("change", (event) => {
       state.overlayLayer = event.target.value;
       if (state.overlayLayer === "none") {
@@ -3227,8 +3690,9 @@ async function renderLumaStats(frameId) {
   if (record.status !== "ready") return;
   const stats = record.value;
   const maxCount = Math.max(...stats.histogram, 1);
-  const bars = stats.histogram.map((count, value) => `<i style="--height:${Math.max(.5, count / maxCount * 100)}%" title="Y=${value}: ${count}"></i>`).join("");
+  const bars = stats.histogram.map((count, value) => `<i data-css-height="${Math.max(.5, count / maxCount * 100)}%" title="Y=${value}: ${count}"></i>`).join("");
   root.insertAdjacentHTML("beforeend", `<section class="luma-panel"><header><b>Luma histogram</b><span>min ${stats.minimum} · max ${stats.maximum} · mean ${stats.mean.toFixed(2)} · σ ${stats.standardDeviation.toFixed(2)}</span></header><div class="luma-histogram">${bars}</div></section>`);
+  applyDataStyles(root);
 }
 
 function propertyRows(entries) {
@@ -3259,11 +3723,354 @@ function renderMotionVectorGuide() {
     </div></details>`;
 }
 
+const AV1_NAMED_REFERENCES = ["LAST", "LAST2", "LAST3", "GOLDEN", "BWDREF", "ALTREF2", "ALTREF"];
+const AV1_PROFILE_NAMES = { 0: "Main", 1: "High", 2: "Professional" };
+
+function formatAv1Level(levelIndex) {
+  if (!Number.isInteger(levelIndex)) return null;
+  if (levelIndex === 31) return "Max";
+  const major = 2 + (levelIndex >> 2);
+  const minor = levelIndex & 3;
+  return `${major}.${minor}`;
+}
+
+function resolveInspectorContextObus(report, obu, frame) {
+  const obus = report?.obus ?? [];
+  let sequenceObu = obu.type.code === 1 ? obu : null;
+  if (!sequenceObu) {
+    for (let i = obus.length - 1; i >= 0; i -= 1) {
+      if (obus[i].type.code === 1 && obus[i].obuId <= obu.obuId) {
+        sequenceObu = obus[i];
+        break;
+      }
+    }
+    sequenceObu ??= obus.find((item) => item.type.code === 1) ?? null;
+  }
+
+  const frameObuIdSet = new Set(frame?.obuIds ?? []);
+  const frameObus = frame ? obus.filter((item) => frameObuIdSet.has(item.obuId)) : [];
+
+  const frameMetadata = frameObus.filter((item) => item.type.code === 5);
+  const metadataObus = obu.type.code === 5
+    ? [obu]
+    : frameMetadata.length
+      ? frameMetadata
+      : obus.filter((item) => item.type.code === 5 && item.obuId <= obu.obuId).slice(-4);
+
+  const frameHeaderObu = obu.frameHeaderSummary || [3, 6, 7].includes(obu.type.code)
+    ? obu
+    : frameObus.find((item) => item.frameHeaderSummary || [3, 6, 7].includes(item.type.code)) ?? null;
+
+  const tileGroupObu = obu.tileGroupSummary || [4, 6].includes(obu.type.code)
+    ? obu
+    : frameObus.find((item) => item.tileGroupSummary || [4, 6].includes(item.type.code)) ?? null;
+
+  return { sequenceObu, metadataObus, frameHeaderObu, tileGroupObu };
+}
+
+function formatSyntaxLeafLabel(path) {
+  const stripped = String(path)
+    .replace(/^(sequence_header|frame_header|frame_obu|tile_group|metadata)\./, "");
+  const refMatch = /^ref_frame_idx\[(\d+)\]$/.exec(stripped);
+  if (refMatch) {
+    const name = AV1_NAMED_REFERENCES[Number(refMatch[1])];
+    return name ? `${stripped} (${name})` : stripped;
+  }
+  return stripped;
+}
+
+function formatSyntaxCodingBadge(item) {
+  if (item.presence === "inferred") return "inferred";
+  if (item.coding && item.bitRange?.lengthBits) return `${item.coding} · ${item.bitRange.lengthBits}b`;
+  return item.coding ?? "";
+}
+
+function classifySequenceSyntaxGroup(path) {
+  const tail = path.replace(/^sequence_header\./, "");
+  if (/^(seq_profile|still_picture|reduced_still_picture_header|operating_points)/.test(tail)) {
+    return "Profile & Operating Points";
+  }
+  if (/^(timing_info|decoder_model|initial_display_delay)/.test(tail)) {
+    return "Timing & Decoder Model (HRD)";
+  }
+  if (/^color_config\./.test(tail)) return "Color Config";
+  if (/^(frame_width|frame_height|max_frame_|use_128x128_superblock|frame_id_numbers|enable_superres)/.test(tail)) {
+    return "Frame Size & Superblock";
+  }
+  return "Sequence Coding Tools";
+}
+
+const SEQUENCE_GROUP_ORDER = [
+  "Profile & Operating Points",
+  "Frame Size & Superblock",
+  "Color Config",
+  "Timing & Decoder Model (HRD)",
+  "Sequence Coding Tools",
+];
+
+function classifyFrameSyntaxGroup(path) {
+  const tail = path.replace(/^(frame_header|frame_obu)\./, "");
+  if (/^(quantization\.|delta_q\.|coded_lossless|all_lossless)/.test(tail)) return "Quantization & QM";
+  if (/^segmentation\./.test(tail)) return "Segmentation";
+  if (/^tile_info\./.test(tail)) return "Tile Info";
+  if (/^(loop_filter\.|delta_lf\.|cdef\.|lr\.|loop_restoration)/.test(tail)) return "Loop Filter, CDEF & Restoration";
+  if (/^(ref_frame_idx|refresh_frame_flags|primary_ref_frame|frame_refs_short_signaling|last_frame_idx|gold_frame_idx|expected_frame_id|order_hint)/.test(tail)) {
+    return "References & DPB";
+  }
+  if (/^(tx_mode|reduced_tx_set|reference_select|skip_mode|global_motion\.|allow_warped_motion|interpolation_filter|is_filter_switchable|is_motion_mode_switchable|allow_high_precision_mv|use_ref_frame_mvs|allow_intrabc)/.test(tail)) {
+    return "Prediction, Motion & Transform";
+  }
+  if (/^(film_grain\.|buffer_removal_time|frame_presentation_time)/.test(tail)) return "Film Grain & Timing";
+  return "Basic & Display";
+}
+
+const FRAME_GROUP_ORDER = [
+  "Basic & Display",
+  "References & DPB",
+  "Quantization & QM",
+  "Segmentation",
+  "Tile Info",
+  "Loop Filter, CDEF & Restoration",
+  "Prediction, Motion & Transform",
+  "Film Grain & Timing",
+];
+
+function summarizeSequenceMeta(seqNodes) {
+  if (!seqNodes.length) return "";
+  const val = (path) => seqNodes.find((item) => item.path === path)?.value;
+  const parts = [];
+  const profile = AV1_PROFILE_NAMES[val("sequence_header.seq_profile")];
+  const level = formatAv1Level(val("sequence_header.operating_points[0].seq_level_idx"));
+  if (profile || level) parts.push(`${profile ?? "Profile ?"}${level ? ` L${level}` : ""}`);
+  const maxW = val("sequence_header.max_frame_width_minus_1");
+  const maxH = val("sequence_header.max_frame_height_minus_1");
+  if (Number.isInteger(maxW) && Number.isInteger(maxH)) parts.push(`${maxW + 1}×${maxH + 1}`);
+  const highBit = val("sequence_header.color_config.high_bitdepth");
+  const twelveBit = val("sequence_header.color_config.twelve_bit");
+  const bits = highBit ? (twelveBit ? 12 : 10) : 8;
+  parts.push(`${bits}-bit`);
+  const use128 = val("sequence_header.use_128x128_superblock");
+  if (use128 !== undefined) parts.push(use128 ? "SB128" : "SB64");
+  return parts.join(" · ");
+}
+
+function summarizeFrameMeta(summary) {
+  if (!summary) return "";
+  if (summary.showExistingFrame) {
+    return `SHOW_EXISTING${summary.frameToShowMapIdx != null ? ` → slot ${summary.frameToShowMapIdx}` : ""}`;
+  }
+  const parts = [];
+  if (summary.frameTypeName) parts.push(summary.frameTypeName.replace("_FRAME", ""));
+  if (summary.baseQIdx !== undefined) parts.push(`Q${summary.baseQIdx}`);
+  if (summary.frameWidth && summary.frameHeight) parts.push(`${summary.frameWidth}×${summary.frameHeight}`);
+  return parts.join(" · ");
+}
+
+function renderSyntaxSubgroups(nodes, groupOrder, classifyFn, selectedNodeId, query, sectionPrefix, defaultOpenGroups = new Set()) {
+  const lowered = query.trim().toLowerCase();
+  const filtered = lowered
+    ? nodes.filter((item) => {
+      const label = formatSyntaxLeafLabel(item.path).toLowerCase();
+      const value = formatSyntaxValue(item.value).toLowerCase();
+      const coding = String(item.coding ?? "").toLowerCase();
+      return item.path.toLowerCase().includes(lowered) || label.includes(lowered) || value.includes(lowered) || coding.includes(lowered);
+    })
+    : nodes;
+  if (!filtered.length) return { html: "", matchCount: 0 };
+
+  const buckets = new Map();
+  for (const item of filtered) {
+    const groupName = classifyFn(item.path);
+    if (!buckets.has(groupName)) buckets.set(groupName, []);
+    buckets.get(groupName).push(item);
+  }
+  const orderedGroups = [
+    ...groupOrder.filter((name) => buckets.has(name)),
+    ...[...buckets.keys()].filter((name) => !groupOrder.includes(name)),
+  ];
+
+  const html = orderedGroups.map((groupName) => {
+    const items = buckets.get(groupName);
+    const key = `${sectionPrefix}:${groupName}`;
+    const containsSelected = selectedNodeId != null && items.some((item) => item.nodeId === selectedNodeId);
+    const open = Boolean(lowered) || containsSelected || (state.inspectorSections.get(key) ?? defaultOpenGroups.has(groupName));
+    const rows = items.map((item) => {
+      const active = item.nodeId === selectedNodeId;
+      const leaf = formatSyntaxLeafLabel(item.path);
+      const value = formatSyntaxValue(item.value);
+      const badge = formatSyntaxCodingBadge(item);
+      return `<button type="button" class="syntax-node-row${active ? " active" : ""}" data-syntax-id="${item.nodeId}" title="${escapeHtml(`${item.path} = ${value}${badge ? ` (${badge})` : ""}`)}"><code>${escapeHtml(leaf)}</code><b>${escapeHtml(value)}</b><small>${escapeHtml(badge)}</small></button>`;
+    }).join("");
+    return `<details class="syntax-subgroup" data-inspector-section="${escapeHtml(key)}"${open ? " open" : ""}><summary>${escapeHtml(groupName)}<small>${items.length}</small></summary><div class="syntax-tree-list">${rows}</div></details>`;
+  }).join("");
+
+  return { html, matchCount: filtered.length };
+}
+
+function renderCodecModelGroupRows(rows, selectedNodeId, query) {
+  const lowered = query.trim().toLowerCase();
+  const matched = lowered
+    ? rows.filter((row) => {
+      const path = String(row.path ?? "").toLowerCase();
+      const label = String(row.label ?? "").toLowerCase();
+      const value = String(row.formattedValue ?? row.value ?? "").toLowerCase();
+      const coding = String(row.codingLabel ?? row.coding ?? "").toLowerCase();
+      return path.includes(lowered) || label.includes(lowered) || value.includes(lowered) || coding.includes(lowered);
+    })
+    : rows;
+  if (!matched.length) return { html: "", matchCount: 0 };
+  const html = matched.map((row) => {
+    const value = row.formattedValue ?? formatSyntaxValue(row.value);
+    const badge = row.codingLabel ?? "";
+    if (Number.isInteger(row.nodeId)) {
+      const active = row.nodeId === selectedNodeId;
+      return `<button type="button" class="syntax-node-row${active ? " active" : ""}" data-syntax-id="${row.nodeId}" title="${escapeHtml(`${row.path ?? row.label} = ${value}${badge ? ` (${badge})` : ""}`)}"><code>${escapeHtml(row.label ?? formatSyntaxLeafLabel(row.path))}</code><b>${escapeHtml(value)}</b><small>${escapeHtml(badge)}</small></button>`;
+    }
+    return propertyRows([[row.label, value, Boolean(row.mono)]]);
+  }).join("");
+  return { html, matchCount: matched.length };
+}
+
+function appendMultiCodecInspectorSections(codec, report, obu, node, frame, statisticPoint, sections, query, selectedNodeId) {
+  const lowered = query.trim().toLowerCase();
+  const hasQuery = Boolean(lowered);
+  const allNodes = report?.syntaxNodes ?? [];
+  const model = codec === "h264"
+    ? buildH264InspectorModel(report, obu, node)
+    : codec === "hevc"
+      ? buildHevcInspectorModel(report, obu, node)
+      : buildVp9InspectorModel(report, obu, node);
+
+  for (const sec of model?.sections ?? []) {
+    const meta = sec.meta ?? sec.badge ?? "";
+    const secPrefix = `${codec}:${sec.id ?? sec.title}`;
+    let contentParts = [];
+    let matchCount = 0;
+
+    if (Array.isArray(sec.groups) && sec.groups.length > 0) {
+      for (let gIdx = 0; gIdx < sec.groups.length; gIdx += 1) {
+        const group = sec.groups[gIdx];
+        const groupTitle = group.title ?? group.name ?? "Fields";
+        let rows = [];
+        if (Array.isArray(group.rows)) {
+          rows = group.rows;
+        } else if (Array.isArray(group.nodes)) {
+          rows = group.nodes.map((item) => ({
+            nodeId: item.nodeId,
+            path: item.path,
+            label: formatSyntaxLeafLabel(item.path),
+            value: item.value,
+            formattedValue: formatSyntaxValue(item.value),
+            coding: item.coding,
+            codingLabel: formatSyntaxCodingBadge(item),
+          }));
+        }
+        const rendered = renderCodecModelGroupRows(rows, selectedNodeId, query);
+        if (!rendered.matchCount) continue;
+        matchCount += rendered.matchCount;
+        const key = `${secPrefix}:${groupTitle}`;
+        const containsSelected = selectedNodeId != null && rows.some((r) => r.nodeId === selectedNodeId);
+        const open = hasQuery || containsSelected || (state.inspectorSections.get(key) ?? gIdx < 2);
+        contentParts.push(`<details class="syntax-subgroup" data-inspector-section="${escapeHtml(key)}"${open ? " open" : ""}><summary>${escapeHtml(groupTitle)}<small>${rendered.matchCount}</small></summary><div class="syntax-tree-list">${rendered.html}</div></details>`);
+      }
+    } else if (Array.isArray(sec.rows) && sec.rows.length > 0) {
+      const matchedRows = hasQuery
+        ? sec.rows.filter((row) =>
+          String(row.label ?? "").toLowerCase().includes(lowered)
+          || String(row.value ?? "").toLowerCase().includes(lowered)
+          || String(sec.title ?? "").toLowerCase().includes(lowered))
+        : sec.rows;
+      if (matchedRows.length > 0) {
+        matchCount += matchedRows.length;
+        contentParts.push(propertyRows(matchedRows.map((row) => [row.label, row.value, Boolean(row.mono)])));
+      }
+    }
+
+    if (!hasQuery || matchCount > 0) {
+      const isNalHeader = sec.id === "nal_header" || sec.id === "nalu-header";
+      const defaultOpen = sec.defaultOpen !== undefined
+        ? Boolean(sec.defaultOpen)
+        : !isNalHeader;
+      sections.push({
+        title: sec.title,
+        meta,
+        defaultOpen,
+        forceOpen: hasQuery && matchCount > 0,
+        content: contentParts.join("") || propertyRows([["Unit", `${codecUnitLabel(codec)} ${obu.obuId} · ${obu.syntaxStatus}`]]),
+      });
+    }
+  }
+
+  // For VP9, also expose clickable parsed syntax nodes so users can highlight exact byte/bit ranges.
+  if (codec === "vp9") {
+    const vp9Nodes = allNodes.filter((item) => item.obuId === obu.obuId);
+    if (vp9Nodes.length > 0) {
+      const vp9Tree = renderSyntaxSubgroups(
+        vp9Nodes,
+        ["Frame Header", "Color & Size", "References", "Quantization", "Loop Filter & Seg", "Tiles"],
+        (path) => {
+          if (/color|bit_depth|subsampling|width|height|render/i.test(path)) return "Color & Size";
+          if (/ref|refresh|interp|mv|context|show_existing/i.test(path)) return "References";
+          if (/quant|base_q|delta_q|lossless/i.test(path)) return "Quantization";
+          if (/loop_filter|seg/i.test(path)) return "Loop Filter & Seg";
+          if (/tile|header_size/i.test(path)) return "Tiles";
+          return "Frame Header";
+        },
+        selectedNodeId,
+        query,
+        "vp9-syntax",
+        new Set(["Frame Header", "Quantization", "Tiles"]),
+      );
+      if (!hasQuery || vp9Tree.matchCount > 0) {
+        sections.push({
+          title: "Uncompressed Header Syntax",
+          meta: `${vp9Nodes.length} fields`,
+          defaultOpen: Boolean(node),
+          forceOpen: hasQuery && vp9Tree.matchCount > 0,
+          content: vp9Tree.html,
+        });
+      }
+    }
+  }
+
+  if (!hasQuery) {
+    if (frame) {
+      sections.push({
+        title: "Frame timing & rate",
+        meta: statisticPoint ? formatBitrate(statisticPoint.bitrateBitsPerSecond) : `PTS ${frame.timestamp}`,
+        defaultOpen: false,
+        content: propertyRows([
+          ["PTS / DTS", `${frame.pts ?? frame.timestamp} / ${frame.dts ?? "—"}`, true],
+          ["Duration", statisticPoint ? `${formatDuration(statisticPoint.durationSeconds)} · ${statisticPoint.durationTicks} ticks (${statisticPoint.durationSource})` : "—"],
+          ["Frame bitrate", formatBitrate(statisticPoint?.bitrateBitsPerSecond)],
+          ["GOP position", statisticPoint ? `GOP ${statisticPoint.gopIndex} · ${statisticPoint.gopFrameIndex + 1}` : "—"],
+          ["Random access", statisticPoint?.keyframe ? `yes · ${statisticPoint.keyframeSource}` : "no"],
+        ]),
+      });
+    }
+
+    const unitLabel = codecUnitLabel(codec);
+    sections.push({
+      title: "Source range",
+      meta: formatRange(obu.byteRange),
+      defaultOpen: false,
+      content: propertyRows([
+        [`${unitLabel} type`, `${obu.type.code} / ${obu.type.name}`, true],
+        [`${unitLabel} range`, formatRange(obu.byteRange)],
+        ["Header", formatRange(obu.headerRange)],
+        ["Payload", formatRange(obu.payloadRange)],
+        ["Syntax status", obu.syntaxStatus],
+        ["Frame", frame ? `#${frame.decodeIndex} · PTS ${frame.timestamp}` : "raw stream"],
+      ]),
+    });
+  }
+}
+
 function renderInspector(obu, node, block = null) {
-  let blockHtml = null;
   const frame = obu.frameId === null ? null : state.report.frames.find(({ frameId }) => frameId === obu.frameId);
   const statisticPoint = frame ? frameStatisticsPoint(frame.frameId) : null;
-  let html = `<div class="inspector-title"><span>${node ? "Syntax field" : `OBU ${obu.obuId}`}</span><h3>${escapeHtml(node?.path ?? humanType(obu.type))}</h3></div>`;
+
+  // Block selection shows only the top-down block/transform hierarchy.
   if (block) {
     const vectors = block.mv.length
       ? block.mv.map((vector, index) => {
@@ -3282,149 +4089,309 @@ function renderInspector(obu, node, block = null) {
         return `MV${index + 1} ${reference}: raw (${vector.x}, ${vector.y}) ${vector.precision ?? "unknown precision"}${pixels}${direction}`;
       }).join(" / ")
       : "—";
-    html = `<div class="inspector-title"><span>Block record</span><h3>Block ${block.blockId} · ${block.width}×${block.height}</h3></div><section class="property-group"><h4>Geometry & coding</h4>${propertyRows([
-      ["Position", `${block.x}, ${block.y}`, true], ["Plane", String(block.plane)],
-      ["Partition", unavailableInspectionValue("partition", block.partition)], ["Segment", block.segmentId], ["Skip", String(block.skip)],
-      ["Mode", unavailableInspectionValue("mode", block.mode)], ["Intra mode", block.intraMode == null ? null : intraPredictionName(block.intraMode)], ["Inter mode", unavailableInspectionValue("mode", block.interMode)],
-      ["MI position", block.miRow === null || block.miRow === undefined
-        ? "—" : `${block.miColumn}, ${block.miRow}`],
-      ["Prediction references", block.refs.map((ref) => `R${ref}`).join(", ") || "—"], ["Motion vectors", unavailableInspectionValue("motion-vector", vectors)],
-      ["Compound type", block.compoundType], ["Q index", unavailableInspectionValue("qindex", block.qindex)],
-      ["Q delta", unavailableInspectionValue("qindex", block.quantDelta)], ["Transform size", unavailableInspectionValue("transform", block.txSize)], ["Transform type", unavailableInspectionValue("transform", block.txType)],
-      ["Non-zero coeffs", unavailableInspectionValue("coefficient", block.coeffNonZero)], ["Filter", unavailableInspectionValue("filter", block.filter)],
-      ["Coeff count / block area", coefficientDensity(block) === null ? null : `${(coefficientDensity(block) * 100).toFixed(2)}%`],
-    ])}</section><section class="property-group"><h4>Inspection provenance</h4>${propertyRows([
-      ["Producer", state.overlay?.provenance?.producer ?? "external"],
-      ["Build", state.overlay?.provenance?.build ?? "—"],
-      ["Inspection features", inspectionCapabilitySummary()?.label ?? "unspecified"],
-    ])}</section>`;
-    blockHtml = html;
+    const blockSections = [
+      {
+        title: "Superblock & Partition",
+        defaultOpen: true,
+        content: propertyRows([
+          ["Position", `${block.x}, ${block.y}`, true],
+          ["Size", `${block.width}×${block.height}`],
+          ["Plane", String(block.plane)],
+          ["MI position", block.miRow === null || block.miRow === undefined ? "—" : `${block.miColumn}, ${block.miRow}`],
+          ["Partition", unavailableInspectionValue("partition", block.partition)],
+          ["Segment", block.segmentId],
+          ["Skip", String(block.skip)],
+        ]),
+      },
+      {
+        title: "Prediction & Motion",
+        defaultOpen: true,
+        content: propertyRows([
+          ["Mode", unavailableInspectionValue("mode", block.mode), true],
+          ["Intra mode", block.intraMode == null ? null : intraPredictionName(block.intraMode)],
+          ["Inter mode", unavailableInspectionValue("mode", block.interMode)],
+          ["Prediction references", block.refs.map((ref) => `R${ref}`).join(", ") || "—"],
+          ["Motion vectors", unavailableInspectionValue("motion-vector", vectors)],
+          ["Compound type", block.compoundType],
+        ]),
+      },
+      {
+        title: "Transform & Quantization",
+        defaultOpen: true,
+        content: propertyRows([
+          ["Transform size", unavailableInspectionValue("transform", block.txSize), true],
+          ["Transform type", unavailableInspectionValue("transform", block.txType)],
+          ["Q index", unavailableInspectionValue("qindex", block.qindex)],
+          ["Q delta", unavailableInspectionValue("qindex", block.quantDelta)],
+          ["Non-zero coeffs", unavailableInspectionValue("coefficient", block.coeffNonZero)],
+          ["Coeff count / block area", coefficientDensity(block) === null ? null : `${(coefficientDensity(block) * 100).toFixed(2)}%`],
+          ["Filter", unavailableInspectionValue("filter", block.filter)],
+        ]),
+      },
+      {
+        title: "Inspection provenance",
+        defaultOpen: false,
+        content: propertyRows([
+          ["Producer", state.overlay?.provenance?.producer ?? "external"],
+          ["Build", state.overlay?.provenance?.build ?? "—"],
+          ["Inspection features", inspectionCapabilitySummary()?.label ?? "unspecified"],
+        ]),
+      },
+    ];
+    elements.inspector.innerHTML = `<div class="inspector-title"><span>Block record</span><h3>Block ${block.blockId} · ${block.width}×${block.height}</h3></div>${blockSections.map((sec) => {
+      const key = `block:${sec.title}`;
+      const open = state.inspectorSections.get(key) ?? sec.defaultOpen;
+      return `<details class="property-group" data-inspector-section="${escapeHtml(key)}"${open ? " open" : ""}><summary>${escapeHtml(sec.title)}</summary><div class="property-content">${sec.content}</div></details>`;
+    }).join("")}`;
+    elements.inspector.querySelectorAll("[data-inspector-section]").forEach((section) => {
+      section.addEventListener("toggle", () => state.inspectorSections.set(section.dataset.inspectorSection, section.open));
+    });
+    return;
   }
+
+  const codec = reportCodec(state.report);
+  const unitLabel = codecUnitLabel(codec);
+  const query = state.inspectorFilter ?? "";
+  const hasQuery = Boolean(query.trim());
+  const modePrefix = node ? "syntax" : "obu";
+  const allNodes = state.report?.syntaxNodes ?? [];
+  const selectedNodeId = node?.nodeId ?? null;
+
+  const sections = [];
+
   if (node) {
-    html += `<section class="property-group"><h4>Field value</h4>${propertyRows([
-      ["Value", formatSyntaxValue(node.value), true],
-      ["Coding", node.coding],
-      ["Presence", node.presence],
-      ["Bit range", node.bitRange ? `${node.bitRange.startBit} + ${node.bitRange.lengthBits} bits` : "inferred / no source bits"],
-      ["Spec", node.specAnchor],
-    ])}${renderBitStrip(node)}</section>`;
+    sections.push({
+      title: "Field value",
+      meta: formatSyntaxCodingBadge(node),
+      defaultOpen: true,
+      content: `${propertyRows([
+        ["Value", formatSyntaxValue(node.value), true],
+        ["Coding", node.coding],
+        ["Presence", node.presence],
+        ["Bit range", node.bitRange ? `${node.bitRange.startBit} + ${node.bitRange.lengthBits} bits` : "inferred / no source bits"],
+        ["Spec", node.specAnchor],
+      ])}${renderBitStrip(node)}`,
+    });
   }
-  html += `<section class="property-group"><h4>Source range</h4>${propertyRows([
-    ["OBU type", `${obu.type.code} / ${obu.type.name}`, true],
-    ["OBU range", formatRange(obu.byteRange)],
-    ["Header", formatRange(obu.headerRange)],
-    ["Size field", formatRange(obu.sizeFieldRange)],
-    ["Payload", formatRange(obu.payloadRange)],
-    ["Syntax status", obu.syntaxStatus],
-    ["Frame", frame ? `#${frame.decodeIndex} · PTS ${frame.timestamp}` : "raw stream"],
-  ])}</section>`;
-  if (frame) html += `<section class="property-group"><h4>Frame timing & rate</h4>${propertyRows([
-    ["PTS / DTS", `${frame.pts ?? frame.timestamp} / ${frame.dts ?? "—"}`, true],
-    ["Duration", statisticPoint ? `${formatDuration(statisticPoint.durationSeconds)} · ${statisticPoint.durationTicks} ticks (${statisticPoint.durationSource})` : "—"],
-    ["Frame bitrate", formatBitrate(statisticPoint?.bitrateBitsPerSecond)],
-    ["GOP position", statisticPoint ? `GOP ${statisticPoint.gopIndex} · ${statisticPoint.gopFrameIndex + 1}` : "—"],
-    ["Random access", statisticPoint?.keyframe ? `yes · ${statisticPoint.keyframeSource}` : "no"],
-  ])}</section>`;
-  html += `<section class="property-group"><h4>OBU Header</h4>${propertyRows([
-    ["forbidden_bit", String(obu.header.forbiddenBit)],
-    ["extension_flag", String(obu.header.extensionFlag)],
-    ["has_size_field", String(obu.header.hasSizeField)],
-    ["temporal_id", String(obu.header.temporalId ?? "—")],
-    ["spatial_id", String(obu.header.spatialId ?? "—")],
-  ])}</section>`;
-  if (obu.frameHeaderSummary) {
-    const summary = obu.frameHeaderSummary;
-    const references = [...new Set(summary.referenceFrameIds?.filter((id) => id !== null) ?? [])];
-    html += `<section class="property-group"><h4>Frame Header summary</h4>${propertyRows([
-      ["Frame type", summary.frameTypeName, true],
-      ["Coded size", `${summary.frameWidth ?? "?"} × ${summary.frameHeight ?? "?"}`],
-      ["Render size", `${summary.renderWidth ?? "?"} × ${summary.renderHeight ?? "?"}`],
-      ["Refresh slots", summary.refreshFrameFlags === undefined ? "not parsed" : `0x${summary.refreshFrameFlags.toString(16).padStart(2, "0")}`],
-      ["Reference slots", summary.referenceSlotIndices?.join(", ") || "—"],
-      ["Reference frames", references.length ? references.map((id) => `#${id}`).join(", ") : "—"],
-      ["Invalidated slots", summary.invalidatedReferenceSlots?.join(" / ") || "none"],
-      ["Base Q index", summary.baseQIdx === undefined ? "not parsed" : String(summary.baseQIdx), summary.baseQIdx !== undefined],
-      ["Tile layout", summary.tileCols === undefined ? "not parsed" : `${summary.tileCols} × ${summary.tileRows}`],
-      ["Tile size bytes", summary.tileSizeBytes === undefined ? "not parsed" : String(summary.tileSizeBytes)],
-      ["Loop filter Y/U/V", summary.loopFilterLevels?.join(" / ") ?? "not parsed"],
-      ["CDEF presets", summary.cdefBits === undefined ? "not parsed" : String(1 << summary.cdefBits)],
-    ])}</section><section class="property-group"><h4>Segmentation & Tiles</h4>${propertyRows([
-      ["Segmentation", summarizeSegmentation(summary), Boolean(summary.segmentationEnabled)],
-      ["Map / temporal / data", summary.segmentationEnabled ? `${summary.segmentationUpdateMap} / ${summary.segmentationTemporalUpdate} / ${summary.segmentationUpdateData}` : "—"],
-      ["Tile spacing", summary.tileColsLog2 === undefined ? "not parsed" : summary.uniformTiles ? "uniform" : "non-uniform"],
-      ["Tile widths (SB)", summary.tileWidthsSb?.join(" / ") || "—"],
-      ["Tile heights (SB)", summary.tileHeightsSb?.join(" / ") || "—"],
-    ])}</section><section class="property-group"><h4>Loop tools & Transform</h4>${propertyRows([
-      ["Coded / all lossless", `${Boolean(summary.codedLossless)} / ${Boolean(summary.allLossless)}`],
-      ["Restoration Y/U/V", summary.restorationTypes?.join(" / ") ?? "not parsed", Boolean(summary.usesLoopRestoration)],
-      ["Restoration unit", summary.loopRestorationSizes?.join(" / ") || "—"],
-      ["LR shift / UV shift", summary.lrUnitShift === undefined ? "not parsed" : `${summary.lrUnitShift} / ${summary.lrUvShift}`],
-      ["Transform mode", summary.txMode ?? "not parsed", summary.txMode === "TX_MODE_SELECT"],
-      ["Reduced transform set", String(Boolean(summary.reducedTxSet))],
-    ])}</section><section class="property-group"><h4>Prediction & Global Motion</h4>${propertyRows([
-      ["Reference selection", summary.referenceSelect ? "single or compound" : "single only"],
-      ["Skip mode allowed", String(Boolean(summary.skipModeAllowed))],
-      ["Skip mode present", String(Boolean(summary.skipModePresent)), Boolean(summary.skipModePresent)],
-      ["Skip reference slots", summary.skipModeSlotIndices?.join(" / ") || "—"],
-      ["Warped motion", String(Boolean(summary.allowWarpedMotion))],
-      ["Global motion", summarizeGlobalMotion(summary), (summary.globalMotionTypes ?? []).some((type) => type !== "IDENTITY")],
-    ])}</section><section class="property-group"><h4>Film Grain & Timing</h4>${propertyRows([
-      ["Film grain", summarizeFilmGrain(summary), Boolean(summary.filmGrain?.applyGrain)],
-      ["AR lag / overlap", summary.filmGrain?.applyGrain ? `${summary.filmGrain.arCoeffLag ?? "ref"} / ${summary.filmGrain.overlapFlag ?? "ref"}` : "—"],
-      ["Order hint", summary.orderHint ?? "not present"],
-      ["Presentation time", summary.framePresentationTime ?? "not present", summary.framePresentationTime !== null],
-      ["Buffer removal", formatBufferRemovalTimes(summary), Boolean(summary.bufferRemovalTimePresent)],
-    ])}</section>`;
+
+  if (codec !== "av1") {
+    appendMultiCodecInspectorSections(codec, state.report, obu, node, frame, statisticPoint, sections, query, selectedNodeId);
+  } else {
+    const { sequenceObu, metadataObus, frameHeaderObu, tileGroupObu } = resolveInspectorContextObus(state.report, obu, frame);
+
+    // 1. Sequence Header (AV1 equivalent of VPS + SPS)
+    if (sequenceObu) {
+      const seqNodes = allNodes.filter((item) => item.obuId === sequenceObu.obuId);
+      const seqMeta = summarizeSequenceMeta(seqNodes);
+      const seqTree = renderSyntaxSubgroups(
+        seqNodes,
+        SEQUENCE_GROUP_ORDER,
+        classifySequenceSyntaxGroup,
+        selectedNodeId,
+        query,
+        "seq",
+        new Set(["Profile & Operating Points", "Frame Size & Superblock", "Color Config"]),
+      );
+      if (!hasQuery || seqTree.matchCount > 0) {
+        const seqOpen = hasQuery
+          ? seqTree.matchCount > 0
+          : obu.obuId === sequenceObu.obuId || node?.obuId === sequenceObu.obuId;
+        sections.push({
+          title: "Sequence Header",
+          meta: seqMeta || `OBU ${sequenceObu.obuId}`,
+          defaultOpen: seqOpen,
+          forceOpen: hasQuery && seqTree.matchCount > 0,
+          content: seqTree.html || propertyRows([["OBU", `OBU ${sequenceObu.obuId} · ${sequenceObu.syntaxStatus}`]]),
+        });
+      }
+    }
+
+    // 2. Metadata OBUs (AV1 equivalent of SEI)
+    if (metadataObus.length) {
+      const metaIds = new Set(metadataObus.map((item) => item.obuId));
+      const metaNodes = allNodes.filter((item) => metaIds.has(item.obuId));
+      const metaNames = [...new Set(metadataObus.map((item) => item.metadataSummary?.metadataTypeName ?? "METADATA"))].join(", ");
+      const metaTree = renderSyntaxSubgroups(
+        metaNodes,
+        ["Metadata"],
+        () => "Metadata",
+        selectedNodeId,
+        query,
+        "meta",
+        new Set(["Metadata"]),
+      );
+      const summaryBlocks = metadataObus.map((item) => {
+        const metadata = item.metadataSummary;
+        if (!metadata) return "";
+        const metadataDetails = metadata.metadataType === 3 ? [
+          ["Scalability mode", metadata.scalabilityModeIdc],
+          ["Spatial layers", metadata.spatialLayerCount],
+          ["Temporal group", metadata.temporalGroupSize ?? "predefined / absent"],
+        ] : metadata.metadataType === 5 ? [
+          ["Counting type", metadata.timecode?.countingType],
+          ["Frame count", metadata.timecode?.nFrames],
+          ["Timestamp", metadata.timecode?.seconds === null ? "partial timestamp" : `${String(metadata.timecode?.hours ?? 0).padStart(2, "0")}:${String(metadata.timecode?.minutes ?? 0).padStart(2, "0")}:${String(metadata.timecode?.seconds ?? 0).padStart(2, "0")}`],
+          ["Time offset", `${metadata.timecode?.timeOffsetValue ?? 0} (${metadata.timecode?.timeOffsetLength ?? 0} bits)`],
+        ] : [];
+        return propertyRows([
+          ["Metadata type", `${metadata.metadataTypeName} (${metadata.metadataType})`, true],
+          ...metadataDetails,
+        ]);
+      }).join("");
+      if (!hasQuery || metaTree.matchCount > 0) {
+        sections.push({
+          title: "Metadata",
+          meta: metaNames,
+          defaultOpen: obu.type.code === 5 || (node && metaIds.has(node.obuId)),
+          forceOpen: hasQuery && metaTree.matchCount > 0,
+          content: `${hasQuery ? "" : summaryBlocks}${metaTree.html}`,
+        });
+      }
+    }
+
+    // 3. Frame Header (AV1 equivalent of PPS + Picture/Slice Header)
+    if (frameHeaderObu) {
+      const fhNodes = allNodes.filter((item) => item.obuId === frameHeaderObu.obuId && !item.path.startsWith("tile_group."));
+      const fhMeta = summarizeFrameMeta(frameHeaderObu.frameHeaderSummary);
+      const fhTree = renderSyntaxSubgroups(
+        fhNodes,
+        FRAME_GROUP_ORDER,
+        classifyFrameSyntaxGroup,
+        selectedNodeId,
+        query,
+        "fh",
+        new Set(["Basic & Display", "Quantization & QM"]),
+      );
+      if (!hasQuery || fhTree.matchCount > 0) {
+        sections.push({
+          title: "Frame Header",
+          meta: fhMeta || `OBU ${frameHeaderObu.obuId}`,
+          defaultOpen: !node || node.obuId === frameHeaderObu.obuId,
+          forceOpen: hasQuery && fhTree.matchCount > 0,
+          content: fhTree.html || propertyRows([["Frame type", frameHeaderObu.frameHeaderSummary?.frameTypeName ?? "not parsed", true]]),
+        });
+      }
+    }
+
+    // 4. Tile Group (AV1 equivalent of Slice Data)
+    if (tileGroupObu) {
+      const tgSummary = tileGroupObu.tileGroupSummary;
+      const tgNodes = allNodes.filter((item) => item.obuId === tileGroupObu.obuId && item.path.startsWith("tile_group."));
+      const tgMeta = tgSummary
+        ? `${tgSummary.tileCols}×${tgSummary.tileRows} · ${tgSummary.numTiles} tile${tgSummary.numTiles === 1 ? "" : "s"}`
+        : `OBU ${tileGroupObu.obuId}`;
+      const tgTree = renderSyntaxSubgroups(
+        tgNodes,
+        ["Tiles"],
+        () => "Tiles",
+        selectedNodeId,
+        query,
+        "tg",
+        new Set(["Tiles"]),
+      );
+      const tgRows = tgSummary ? propertyRows([
+        ["Tile range", `${tgSummary.tgStart} … ${tgSummary.tgEnd}`, true],
+        ["Frame layout", `${tgSummary.tileCols} × ${tgSummary.tileRows} · ${tgSummary.numTiles} tiles`],
+        ["Header bytes", String(tgSummary.headerByteLength)],
+        ["Size-field bytes", String(tgSummary.tileSizeBytes)],
+        ["Embedded OBU_FRAME", String(Boolean(tgSummary.embeddedFrame))],
+      ]) : "";
+      if (!hasQuery || tgTree.matchCount > 0) {
+        sections.push({
+          title: "Tile Group",
+          meta: tgMeta,
+          defaultOpen: obu.type.code === 4 || (node && node.path.startsWith("tile_group.")),
+          forceOpen: hasQuery && tgTree.matchCount > 0,
+          content: `${hasQuery ? "" : tgRows}${tgTree.html}`,
+        });
+      }
+    }
+
+    // 5. Low-level container / framing details (collapsed by default)
+    if (!hasQuery) {
+      sections.push({
+        title: "OBU Header",
+        meta: `type ${obu.type.code}${obu.header.extensionFlag ? ` · T${obu.header.temporalId ?? 0}/S${obu.header.spatialId ?? 0}` : ""}`,
+        defaultOpen: false,
+        content: propertyRows([
+          ["forbidden_bit", String(obu.header.forbiddenBit)],
+          ["extension_flag", String(obu.header.extensionFlag)],
+          ["has_size_field", String(obu.header.hasSizeField)],
+          ["temporal_id", String(obu.header.temporalId ?? "—")],
+          ["spatial_id", String(obu.header.spatialId ?? "—")],
+        ]),
+      });
+
+      if (frame) {
+        sections.push({
+          title: "Frame timing & rate",
+          meta: statisticPoint ? formatBitrate(statisticPoint.bitrateBitsPerSecond) : `PTS ${frame.timestamp}`,
+          defaultOpen: false,
+          content: propertyRows([
+            ["PTS / DTS", `${frame.pts ?? frame.timestamp} / ${frame.dts ?? "—"}`, true],
+            ["Duration", statisticPoint ? `${formatDuration(statisticPoint.durationSeconds)} · ${statisticPoint.durationTicks} ticks (${statisticPoint.durationSource})` : "—"],
+            ["Frame bitrate", formatBitrate(statisticPoint?.bitrateBitsPerSecond)],
+            ["GOP position", statisticPoint ? `GOP ${statisticPoint.gopIndex} · ${statisticPoint.gopFrameIndex + 1}` : "—"],
+            ["Random access", statisticPoint?.keyframe ? `yes · ${statisticPoint.keyframeSource}` : "no"],
+          ]),
+        });
+      }
+
+      sections.push({
+        title: "Source range",
+        meta: formatRange(obu.byteRange),
+        defaultOpen: false,
+        content: propertyRows([
+          ["OBU type", `${obu.type.code} / ${obu.type.name}`, true],
+          ["OBU range", formatRange(obu.byteRange)],
+          ["Header", formatRange(obu.headerRange)],
+          ["Size field", formatRange(obu.sizeFieldRange)],
+          ["Payload", formatRange(obu.payloadRange)],
+          ["Syntax status", obu.syntaxStatus],
+          ["Frame", frame ? `#${frame.decodeIndex} · PTS ${frame.timestamp}` : "raw stream"],
+        ]),
+      });
+    }
   }
-  if (obu.tileGroupSummary) {
-    const summary = obu.tileGroupSummary;
-    const shownTiles = summary.tiles?.slice(0, 32) ?? [];
-    const tileSizes = shownTiles.map(({ tileNum, tileSize }) => `#${tileNum}: ${tileSize} B`).join(" / ");
-    const remaining = (summary.tiles?.length ?? 0) - shownTiles.length;
-    html += `<section class="property-group"><h4>Tile Group summary</h4>${propertyRows([
-      ["Tile range", `${summary.tgStart} … ${summary.tgEnd}`, true],
-      ["Frame layout", `${summary.tileCols} × ${summary.tileRows} · ${summary.numTiles} tiles`],
-      ["Tiles in group", String(summary.tiles?.length ?? 0)],
-      ["Header bytes", String(summary.headerByteLength)],
-      ["Size-field bytes", String(summary.tileSizeBytes)],
-      ["Embedded OBU_FRAME", String(Boolean(summary.embeddedFrame))],
-      ["Completes frame", String(Boolean(summary.completeFrame)), Boolean(summary.completeFrame)],
-      ["Frame Header OBU", summary.contextFrameHeaderObuId === null ? "—" : `OBU ${summary.contextFrameHeaderObuId}`],
-      ["Tile sizes", `${tileSizes}${remaining > 0 ? ` / … +${remaining}` : ""}` || "—"],
-    ])}</section>`;
+
+  const titleLabel = node
+    ? `Syntax field · ${unitLabel} ${obu.obuId}`
+    : frame ? `Frame ${frame.decodeIndex} · ${unitLabel} ${obu.obuId}` : `${unitLabel} ${obu.obuId}`;
+  const sectionsHtml = sections.length
+    ? sections.map((sec) => {
+      const key = `${modePrefix}:${sec.title}`;
+      const open = sec.forceOpen || (state.inspectorSections.get(key) ?? sec.defaultOpen);
+      const metaSpan = sec.meta ? `<span class="inspector-summary-meta">${escapeHtml(sec.meta)}</span>` : "";
+      return `<details class="property-group" data-inspector-section="${escapeHtml(key)}"${open ? " open" : ""}><summary>${escapeHtml(sec.title)}${metaSpan}</summary><div class="property-content">${sec.content}</div></details>`;
+    }).join("")
+    : `<p class="syntax-empty-filter">No syntax fields match "${escapeHtml(query.trim())}".</p>`;
+
+  const prevFilter = elements.inspector.querySelector?.("#inspector-filter");
+  const keepFocus = typeof document !== "undefined" && document.activeElement === prevFilter;
+  const selStart = prevFilter?.selectionStart ?? null;
+  const selEnd = prevFilter?.selectionEnd ?? null;
+
+  const filterPlaceholder = codec === "h264"
+    ? "Filter syntax (sps, pps, qp, vui, slice, ref)..."
+    : codec === "hevc"
+      ? "Filter syntax (vps, sps, pps, ctu, sao, tile, qp)..."
+      : codec === "vp9"
+        ? "Filter syntax (q_idx, tile, dpb, loop, seg, color)..."
+        : "Filter syntax (q_idx, qm, tile, color, ref)...";
+
+  elements.inspector.innerHTML = `<div class="inspector-title"><span>${escapeHtml(titleLabel)}</span><h3>${escapeHtml(node?.path ?? humanType(obu.type))}</h3><input id="inspector-filter" class="inspector-filter" type="search" value="${escapeHtml(query)}" placeholder="${escapeHtml(filterPlaceholder)}" aria-label="Filter syntax fields"></div>${sectionsHtml}`;
+
+  const filterInput = elements.inspector.querySelector?.("#inspector-filter");
+  if (filterInput) {
+    filterInput.addEventListener("input", (event) => {
+      state.inspectorFilter = event.target.value;
+      renderInspector(obu, node, null);
+    });
+    if (keepFocus) {
+      filterInput.focus?.();
+      if (selStart !== null && selEnd !== null) filterInput.setSelectionRange?.(selStart, selEnd);
+    }
   }
-  if (obu.metadataSummary) {
-    const metadata = obu.metadataSummary;
-    const metadataDetails = metadata.metadataType === 3 ? [
-      ["Scalability mode", metadata.scalabilityModeIdc],
-      ["Spatial layers", metadata.spatialLayerCount],
-      ["Temporal group", metadata.temporalGroupSize ?? "predefined / absent"],
-    ] : metadata.metadataType === 5 ? [
-      ["Counting type", metadata.timecode?.countingType],
-      ["Frame count", metadata.timecode?.nFrames],
-      ["Timestamp", metadata.timecode?.seconds === null ? "partial timestamp" : `${String(metadata.timecode?.hours ?? 0).padStart(2, "0")}:${String(metadata.timecode?.minutes ?? 0).padStart(2, "0")}:${String(metadata.timecode?.seconds ?? 0).padStart(2, "0")}`],
-      ["Time offset", `${metadata.timecode?.timeOffsetValue ?? 0} (${metadata.timecode?.timeOffsetLength ?? 0} bits)`],
-    ] : [];
-    html += `<section class="property-group"><h4>Metadata summary</h4>${propertyRows([
-      ["Metadata type", obu.metadataSummary.metadataTypeName, true],
-      ["Type code", String(obu.metadataSummary.metadataType)],
-      ["Coverage", obu.syntaxStatus],
-      ...metadataDetails,
-    ])}</section>`;
-  }
-  // Block selection has its own detail panel; unrelated OBU fields are kept
-  // out of that selection context. Other sections remain available on demand.
-  if (block) html = blockHtml;
-  elements.inspector.innerHTML = html.replace(
-    /<section class="property-group"><h4>(.*?)<\/h4>([\s\S]*?)<\/section>/g,
-    (_match, title, content) => {
-      const key = `${block ? "block" : node ? "syntax" : "obu"}:${title}`;
-      const defaultOpen = title === "Field value" || title === "Geometry &amp; coding" || title === "Geometry & coding"
-        || (!node && title === "Source range");
-      const open = state.inspectorSections.get(key) ?? defaultOpen;
-      return `<details class="property-group" data-inspector-section="${escapeHtml(key)}"${open ? " open" : ""}><summary>${title}</summary><div class="property-content">${content}</div></details>`;
-    },
-  );
   elements.inspector.querySelectorAll("[data-inspector-section]").forEach((section) => {
     section.addEventListener("toggle", () => state.inspectorSections.set(section.dataset.inspectorSection, section.open));
   });
@@ -3440,7 +4407,9 @@ function renderInspector(obu, node, block = null) {
 
 function renderDiagnostics() {
   const diagnostics = state.report.diagnostics;
-  elements.diagnosticsStats.innerHTML = `<span class="stat good"><b>${state.report.summary.errorCount}</b> errors</span><span class="stat neutral"><b>${state.report.summary.warningCount}</b> warnings</span>`;
+  const errorCount = state.report.summary.errorCount;
+  const warningCount = state.report.summary.warningCount;
+  elements.diagnosticsStats.innerHTML = `<span class="stat${errorCount > 0 ? " has-errors" : ""}"><b>${errorCount}</b> errors</span><span class="stat${warningCount > 0 ? " has-warnings" : ""}"><b>${warningCount}</b> warnings</span>`;
   if (diagnostics.length === 0) {
     elements.diagnosticsList.innerHTML = `<div class="diagnostic-ok"><span>✓</span> Indexing complete. No issues found.</div>`;
     return;
@@ -3532,12 +4501,44 @@ elements.structureFilter.addEventListener("input", () => {
   state.filter = elements.structureFilter.value.trim();
   if (state.report) renderStructure();
 });
-elements.themeButton.addEventListener("click", () => document.documentElement.classList.toggle("light"));
+function applyTheme(isLight, { persist = true } = {}) {
+  document.documentElement.classList.toggle("light", isLight);
+  const meta = document.querySelector?.('meta[name="color-scheme"]');
+  if (meta) meta.setAttribute("content", isLight ? "light" : "dark");
+  if (elements.themeButton) {
+    elements.themeButton.textContent = isLight ? "☾" : "☀";
+    elements.themeButton.title = isLight ? "Switch to dark theme" : "Switch to light theme";
+    elements.themeButton.setAttribute?.("aria-pressed", String(isLight));
+  }
+  if (persist) {
+    try {
+      globalThis.localStorage?.setItem("ova-theme", isLight ? "light" : "dark");
+    } catch {
+      // Ignore storage unavailability in restricted contexts.
+    }
+  }
+}
+try {
+  const savedTheme = globalThis.localStorage?.getItem("ova-theme")
+    ?? globalThis.localStorage?.getItem("av1scope-theme");
+  if (savedTheme === "light") {
+    applyTheme(true, { persist: false });
+  } else if (savedTheme === "dark") {
+    applyTheme(false, { persist: false });
+  } else if (globalThis.matchMedia?.("(prefers-color-scheme: light)")?.matches) {
+    applyTheme(true, { persist: false });
+  }
+} catch {
+  // Ignore storage unavailability.
+}
+elements.themeButton.addEventListener("click", () => {
+  applyTheme(!document.documentElement.classList.contains("light"));
+});
 elements.exportButton.addEventListener("click", () => {
   if (!state.report) return;
   const blob = new Blob([`${JSON.stringify(state.report, null, 2)}\n`], { type: "application/json" });
   const stem = state.file?.name?.replace(/\.[^.]+$/, "") || "analysis";
-  downloadBlob(blob, `${stem}.av1scope.json`);
+  downloadBlob(blob, `${stem}.ova.json`);
   showToast("Analysis report exported");
 });
 elements.csvButton.addEventListener("click", () => {
@@ -3632,7 +4633,11 @@ elements.overviewTab.addEventListener("click", () => switchView("overview"));
 elements.frameTableTab.addEventListener("click", () => switchView("frame-table"));
 elements.traceTab.addEventListener("click", () => switchView("trace"));
 elements.compareTab.addEventListener("click", () => switchView("compare"));
-bindRovingNavigation(document, '[role="tab"]', "horizontal");
+const viewportTablist = document.querySelector?.(".segmented") ?? document;
+bindRovingNavigation(viewportTablist, '[role="tab"]', "horizontal");
+for (const closeButton of document.querySelectorAll?.("[data-close-dialog]") ?? []) {
+  closeButton.addEventListener("click", () => closeButton.closest?.("dialog")?.close("cancel"));
+}
 elements.compareButton.addEventListener("click", () => elements.compareInput.click());
 elements.cacheGcButton.addEventListener("click", () => {
   abortOperations("cache-gc");
@@ -3781,20 +4786,45 @@ document.addEventListener("keydown", (event) => {
     cancelBusyAnalysis();
     return;
   }
+  if (event.key === "Escape") {
+    for (const menu of document.querySelectorAll?.("details.action-menu[open]") ?? []) {
+      menu.open = false;
+    }
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
     event.preventDefault();
     openPicker();
     return;
   }
-  if (event.key === "/" && !editing && !document.querySelector("dialog[open]")) {
+  if (editing || event.ctrlKey || event.metaKey || event.altKey || document.querySelector?.("dialog[open]")) {
+    return;
+  }
+  if (event.key === "/") {
     event.preventDefault();
     elements.structureFilter.focus();
     elements.structureFilter.select();
+    return;
+  }
+  if (event.key === "[") {
+    event.preventDefault();
+    moveFrame(-1);
+    return;
+  }
+  if (event.key === "]") {
+    event.preventDefault();
+    moveFrame(1);
+    return;
+  }
+  const viewByDigit = { "1": "hex", "2": "frame", "3": "overview", "4": "frame-table", "5": "trace", "6": "compare" };
+  if (viewByDigit[event.key]) {
+    event.preventDefault();
+    switchView(viewByDigit[event.key]);
   }
 });
 
 void loadServiceHealth();
-window.__AV1SCOPE__ = {
+window.__OVA__ = {
   state,
   analyzeFile,
   indexLargeFile,

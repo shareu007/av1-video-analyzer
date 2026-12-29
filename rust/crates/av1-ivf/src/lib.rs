@@ -264,8 +264,8 @@ pub fn parse_ivf(input: &[u8], maximum_frames: usize) -> Result<IvfIndex, ParseE
             .checked_add(FRAME_HEADER_BYTES)
             .ok_or(ParseError::OffsetOverflow)?;
         let available = input.len() - payload_start;
-        let declared_usize = usize::try_from(declared_size)
-            .map_err(|_| ParseError::OffsetOverflow)?;
+        let declared_usize =
+            usize::try_from(declared_size).map_err(|_| ParseError::OffsetOverflow)?;
         let actual_size = declared_usize.min(available);
         let complete = declared_usize <= available;
         let sample_length = FRAME_HEADER_BYTES
@@ -288,9 +288,7 @@ pub fn parse_ivf(input: &[u8], maximum_frames: usize) -> Result<IvfIndex, ParseE
             diagnostics.push(diagnostic(
                 "IVF_FRAME_PAYLOAD_TRUNCATED",
                 Severity::Error,
-                format!(
-                    "Frame declares {declared_size} bytes but only {available} remain"
-                ),
+                format!("Frame declares {declared_size} bytes but only {available} remain"),
                 range(payload_start, available)?,
                 Some(frame_id),
             ));
@@ -327,9 +325,7 @@ mod tests {
 
     use super::{IvfContainer, IvfFrame, ParseError, parse_ivf};
 
-    const SHARED_GOLDEN: &str = include_str!(
-        "../../../../test/fixtures/ivf-index-golden-v1.tsv"
-    );
+    const SHARED_GOLDEN: &str = include_str!("../../../../test/fixtures/ivf-index-golden-v1.tsv");
 
     fn decode_hex(input: &str) -> Vec<u8> {
         fn nibble(value: u8) -> u8 {
@@ -446,7 +442,11 @@ mod tests {
                 "frame mismatch: {name}"
             );
             assert_eq!(
-                if diagnostics.is_empty() { "-" } else { &diagnostics },
+                if diagnostics.is_empty() {
+                    "-"
+                } else {
+                    &diagnostics
+                },
                 columns[5],
                 "diagnostic mismatch: {name}"
             );

@@ -1,0 +1,2 @@
+# Placeholder so Tauri resource bundling succeeds before staging backend files.
+# Run `node desktop/scripts/stage-resources.mjs` to populate this directory.

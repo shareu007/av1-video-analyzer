@@ -116,7 +116,7 @@ async function collectBundleEntries(bundleRoot, exclusions) {
 
 async function verifyBundleInventory(bundleRoot, manifest, inventory) {
   assert.equal(inventory.schemaVersion, 1, "unsupported bundle inventory schemaVersion");
-  assert.equal(inventory.kind, "av1scope-ffmpeg-bundle-inventory");
+  assert.equal(inventory.kind, "ova-ffmpeg-bundle-inventory");
   assert.equal(inventory.buildId, manifest.buildId, "bundle inventory buildId mismatch");
   assert.deepEqual(inventory.excluded, INVENTORY_EXCLUSIONS);
   assert.ok(Array.isArray(inventory.entries), "bundle inventory entries must be an array");
@@ -144,7 +144,7 @@ async function verifyBundleInventory(bundleRoot, manifest, inventory) {
 
 async function verifyLicenseInventory(bundleRoot, manifest, inventory, bundleInventoryPaths) {
   assert.equal(inventory.schemaVersion, 1, "unsupported license inventory schemaVersion");
-  assert.equal(inventory.kind, "av1scope-ffmpeg-license-inventory");
+  assert.equal(inventory.kind, "ova-ffmpeg-license-inventory");
   assert.equal(inventory.buildId, manifest.buildId, "license inventory buildId mismatch");
   assert.equal(inventory.legalReviewRequired, true);
   assert.deepEqual(inventory.platformRuntime, ["glibc", "libm"]);
@@ -169,7 +169,7 @@ async function verifyLicenseInventory(bundleRoot, manifest, inventory, bundleInv
     assert.ok(licenses.has(required), `license inventory missing ${required}`);
   }
   assert.ok(
-    licenses.has("LicenseRef-AV1Scope-Project-License-Pending"),
+    licenses.has("LicenseRef-OpenVideoAnalyzer-Project-License-Pending"),
     "project license review state must remain explicit",
   );
 }
@@ -185,7 +185,7 @@ function verifySbom(manifest, sbom) {
   assert.equal(sbom.specVersion, "1.6");
   assert.equal(sbom.version, 1);
   assert.equal(sbom.serialNumber, computeFfmpegSbomSerialNumber(manifest.buildId));
-  assert.equal(sbom.metadata?.component?.name, "av1scope-ffmpeg-bundle");
+  assert.equal(sbom.metadata?.component?.name, "ova-ffmpeg-bundle");
   assert.equal(sbom.metadata?.component?.version, manifest.buildId);
   assert.equal(
     sbom.metadata?.timestamp,
@@ -198,7 +198,7 @@ function verifySbom(manifest, sbom) {
   assert.equal(componentHash(components.get("libaom")), manifest.dependencies.libaom.librarySha256);
   assert.equal(componentHash(components.get("zlib")), manifest.dependencies.zlib.librarySha256);
   assert.equal(
-    componentHash(components.get("av1scope-native-demux")),
+    componentHash(components.get("ova-native-demux")),
     manifest.artifacts.demuxWorker.sha256,
   );
 }
@@ -435,7 +435,7 @@ export async function verifyFfmpegBundle({ manifestPath, fixturePath }) {
   const smoke = await verifySmoke(bundleRoot, manifest, path.resolve(fixturePath));
   return {
     schemaVersion: 1,
-    kind: "av1scope-ffmpeg-bundle-verification",
+    kind: "ova-ffmpeg-bundle-verification",
     buildId: manifest.buildId,
     manifestSha256: validated.manifestSha256,
     sourceVersion: manifest.source.version,

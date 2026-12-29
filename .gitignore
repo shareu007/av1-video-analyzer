@@ -8,6 +8,11 @@ dist/
 target/
 build/
 .docx-work/
+desktop/src-tauri/gen/
+desktop/src-tauri/resources/backend/*
+!desktop/src-tauri/resources/backend/.gitkeep
+desktop/src-tauri/resources/runtime/*
+!desktop/src-tauri/resources/runtime/.gitkeep
 
 # Local agent/runtime metadata
 .agents/
@@ -35,7 +40,9 @@ secrets/
 credentials.json
 *.log
 
-# AV1Scope local analysis output
+# OpenVideoAnalyzer local analysis output
+*.ova.json
+*.ova-cache/
 *.av1scope.json
 *.av1scope-cache/
 

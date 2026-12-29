@@ -38,7 +38,7 @@ const FFMPEG_TAG = "n7.1.5";
 const FFMPEG_REVISION = "3a0867c2bfda4a4d4309ca1a8cbdc6175e67f587";
 const FFMPEG_ARCHIVE_SHA256 = "fc35344b0123807409a8cedaed5b1d74df43bd1732e2e4af4b3639b5acdf959e";
 const FFMPEG_REPOSITORY = "https://github.com/FFmpeg/FFmpeg.git";
-const VIRTUAL_PREFIX = "/av1scope-ffmpeg";
+const VIRTUAL_PREFIX = "/ova-ffmpeg";
 const REQUIRED_FEATURES = Object.freeze({
   bsfs: Object.freeze(["trace_headers"]),
   decoders: Object.freeze(["libaom_av1"]),
@@ -52,7 +52,7 @@ const REQUIRED_FEATURES = Object.freeze({
 
 function parseArguments(argv) {
   const defaults = {
-    repository: process.env.AV1SCOPE_FFMPEG_REPOSITORY ?? null,
+    repository: (process.env.OVA_FFMPEG_REPOSITORY ?? process.env.AV1SCOPE_FFMPEG_REPOSITORY) ?? null,
     output: path.join(PROJECT_ROOT, "build", "ffmpeg-v7.1.5-release"),
     jobs: 4,
     libaomManifest: path.join(
@@ -85,7 +85,7 @@ function parseArguments(argv) {
     else throw new TypeError(`unknown FFmpeg bundle argument: ${name}`);
   }
   if (typeof defaults.repository !== "string" || defaults.repository.length === 0) {
-    throw new TypeError("--repository or AV1SCOPE_FFMPEG_REPOSITORY is required");
+    throw new TypeError("--repository or OVA_FFMPEG_REPOSITORY is required");
   }
   if (!Number.isSafeInteger(defaults.jobs) || defaults.jobs < 1 || defaults.jobs > 64) {
     throw new RangeError("--jobs must be between 1 and 64");
@@ -273,7 +273,7 @@ async function createBundleInventory(bundleRoot, buildId, excludedPaths) {
   await visit(bundleRoot);
   return {
     schemaVersion: 1,
-    kind: "av1scope-ffmpeg-bundle-inventory",
+    kind: "ova-ffmpeg-bundle-inventory",
     buildId,
     excluded: [...excluded].sort((left, right) => left.localeCompare(right)),
     entries,
@@ -321,7 +321,7 @@ async function smokeBundle(bundleRoot) {
   ], input);
   assert.deepEqual([...preview.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
   const demux = await demuxBufferInNativeWorker(input, {
-    executable: path.join(bundleRoot, "bin", "av1scope_ffmpeg_demux_worker"),
+    executable: path.join(bundleRoot, "bin", "ova_ffmpeg_demux_worker"),
   });
   assert.equal(demux.stream.width, 128);
   assert.equal(demux.stream.height, 96);
@@ -350,7 +350,7 @@ async function main() {
     JSON.parse(await readFile(options.libaomManifest, "utf8")),
   ).manifest;
   const libaomReceipt = JSON.parse(await readFile(options.libaomReceipt, "utf8"));
-  assert.equal(libaomReceipt.kind, "av1scope-libaom-development-build-receipt");
+  assert.equal(libaomReceipt.kind, "ova-libaom-development-build-receipt");
   assert.equal(libaomReceipt.buildId, libaomRelease.buildId);
   assert.equal(await sha256File(options.libaomLibrary), libaomReceipt.artifacts.libaomSha256);
   await access(path.join(options.libaomSource, "aom", "aom_codec.h"));
@@ -444,7 +444,7 @@ async function main() {
     ], { env: nativeEnvironment });
     await run("cmake", [
       "--build", nativeBuildDirectory, "--config", "Release",
-      "--target", "av1scope_ffmpeg_demux_worker", "--parallel", String(options.jobs),
+      "--target", "ova_ffmpeg_demux_worker", "--parallel", String(options.jobs),
     ], { env: nativeEnvironment });
     await run("cmake", ["--install", nativeBuildDirectory, "--config", "Release"], {
       env: { ...nativeEnvironment, DESTDIR: stagingRoot },
@@ -480,7 +480,7 @@ async function main() {
         ["configure", "${CONFIGURE_FLAGS}"],
         ["make", "-j${JOBS}"],
         ["make", "install", "DESTDIR=${STAGE}"],
-        ["cmake", "--build", "${NATIVE_BUILD}", "--target", "av1scope_ffmpeg_demux_worker"],
+        ["cmake", "--build", "${NATIVE_BUILD}", "--target", "ova_ffmpeg_demux_worker"],
         ["cmake", "--install", "${NATIVE_BUILD}", "DESTDIR=${STAGE}"],
       ],
     };
@@ -528,23 +528,23 @@ async function main() {
         sha256: await copyComplianceFile(input, destination),
       });
     }
-    const noticePath = path.join(licenseDirectory, "av1scope-native-NOTICE.txt");
+    const noticePath = path.join(licenseDirectory, "ova-native-NOTICE.txt");
     await writeFile(noticePath, [
-      "AV1Scope native demux adapter and worker",
+      "OpenVideoAnalyzer native demux adapter and worker",
       "",
       "Project-owned integration code; outbound project license approval is tracked separately.",
       "This dependency bundle manifest is an engineering supply-chain gate, not legal advice.",
       "",
     ].join("\n"), { encoding: "utf8", flag: "wx" });
     licenseEntries.push({
-      component: "AV1Scope native demux",
-      license: "LicenseRef-AV1Scope-Project-License-Pending",
+      component: "OpenVideoAnalyzer native demux",
+      license: "LicenseRef-OpenVideoAnalyzer-Project-License-Pending",
       ...(await fileReference(bundleRoot, noticePath)),
     });
 
     const licenseInventory = {
       schemaVersion: 1,
-      kind: "av1scope-ffmpeg-license-inventory",
+      kind: "ova-ffmpeg-license-inventory",
       buildId,
       entries: licenseEntries.sort((left, right) => left.path.localeCompare(right.path)),
       platformRuntime: ["glibc", "libm"],
@@ -573,10 +573,10 @@ async function main() {
       ffmpeg: await fileReference(bundleRoot, path.join(bundleRoot, "bin", "ffmpeg")),
       ffprobe: await fileReference(bundleRoot, path.join(bundleRoot, "bin", "ffprobe")),
       demuxAdapter: await fileReference(
-        bundleRoot, path.join(bundleRoot, "lib", "libav1scope_ffmpeg_demux.so"),
+        bundleRoot, path.join(bundleRoot, "lib", "libova_ffmpeg_demux.so"),
       ),
       demuxWorker: await fileReference(
-        bundleRoot, path.join(bundleRoot, "bin", "av1scope_ffmpeg_demux_worker"),
+        bundleRoot, path.join(bundleRoot, "bin", "ova_ffmpeg_demux_worker"),
       ),
       libraries: libraryArtifacts.sort((left, right) => left.name.localeCompare(right.name)),
     };
@@ -594,7 +594,7 @@ async function main() {
       version: 1,
       metadata: {
         timestamp: new Date(sourceDateEpoch * 1_000).toISOString(),
-        component: { type: "application", name: "av1scope-ffmpeg-bundle", version: buildId },
+        component: { type: "application", name: "ova-ffmpeg-bundle", version: buildId },
       },
       components: [
         component("FFmpeg", FFMPEG_VERSION, "LGPL-2.1-or-later", archiveSha256),
@@ -604,8 +604,8 @@ async function main() {
         ),
         component("zlib", zlibVersion, "Zlib", dependencies.zlib.librarySha256),
         component(
-          "av1scope-native-demux", "0.1.0",
-          "LicenseRef-AV1Scope-Project-License-Pending", artifacts.demuxWorker.sha256,
+          "ova-native-demux", "0.1.0",
+          "LicenseRef-OpenVideoAnalyzer-Project-License-Pending", artifacts.demuxWorker.sha256,
         ),
       ],
     };
@@ -619,7 +619,7 @@ async function main() {
     const bundleInventorySha256 = await writeCanonical(bundleInventoryPath, bundleInventory);
     const manifest = {
       schemaVersion: 1,
-      kind: "av1scope-ffmpeg-build-manifest",
+      kind: "ova-ffmpeg-build-manifest",
       buildId,
       source,
       toolchain,
@@ -632,7 +632,7 @@ async function main() {
           "BSD-2-Clause",
           "LGPL-2.1-or-later",
           "LicenseRef-AOM-Patent-License-1.0",
-          "LicenseRef-AV1Scope-Project-License-Pending",
+          "LicenseRef-OpenVideoAnalyzer-Project-License-Pending",
           "Zlib",
         ],
         bundleInventory: {
@@ -660,7 +660,7 @@ async function main() {
     await rename(publicationRoot, options.output);
     process.stdout.write(`${stringifyCanonical({
       schemaVersion: 1,
-      kind: "av1scope-ffmpeg-bundle-build-receipt",
+      kind: "ova-ffmpeg-bundle-build-receipt",
       buildId,
       manifestSha256,
       output: options.output,

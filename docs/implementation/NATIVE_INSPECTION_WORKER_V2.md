@@ -1,6 +1,6 @@
 # Native Inspection Worker v2
 
-`av1scope.native-inspection-worker.v2` 显式协商 BlockRecord v2，同时保持同一有状态 decoder session。
+`ova.native-inspection-worker.v2` 显式协商 BlockRecord v2，同时保持同一有状态 decoder session。
 
 ## Framing
 

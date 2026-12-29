@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { File } from "node:buffer";
 import { webcrypto } from "node:crypto";
 import vm from "node:vm";
@@ -84,7 +84,7 @@ async function client(fetch, crypto = webcrypto) {
   source = source.replace(/import\s*\{[^}]+\}\s*from\s*"[^"]+";/g, "");
   vm.runInContext(source, context, { filename: "public/app.js" });
   await new Promise(setImmediate);
-  return { context, elements, document, app: context.window.__AV1SCOPE__ };
+  return { context, elements, document, app: context.window.__OVA__ };
 }
 
 const health = () => Response.json({ capabilities: {} });
@@ -852,3 +852,319 @@ test("late hidden-picture previews cannot overwrite a newer selection and unmapp
   assert.match(viewport.innerHTML, /id="preview-picture"/);
   for (const preview of app.state.previews.values()) URL.revokeObjectURL(preview.url);
 });
+
+test("public UI templates avoid inline style attributes blocked by CSP style-src 'self'", async () => {
+  const roots = [
+    new URL("../public/", import.meta.url),
+    new URL("../public/codecs/", import.meta.url),
+  ];
+  for (const directory of roots) {
+    for (const file of await readdir(directory)) {
+      if (!/\.(html|js)$/.test(file)) continue;
+      const source = await readFile(new URL(file, directory), "utf8");
+      const nonCommentLines = source.split("\n").filter((line) => !line.trimStart().startsWith("//"));
+      assert.doesNotMatch(
+        nonCommentLines.join("\n"),
+        /\bstyle\s*=\s*["']/,
+        `${file} contains an inline HTML style attribute that CSP style-src 'self' will block; use CSSOM via applyDataStyles instead`,
+      );
+    }
+  }
+});
+
+test("Frame preview Partition mode renders AV1 tile boundaries, tile badges, and toggle", async () => {
+  const harness = await client(async () => health());
+  const { app, context } = harness;
+  const { viewport } = picturePreviewDom(harness);
+  app.state.report = {
+    source: { name: "tiles_2x2.ivf", format: "ivf", byteLength: 4096 },
+    container: { width: 384, height: 256 },
+    frames: [{
+      frameId: 0,
+      obuIds: [1],
+      headerSummary: {
+        frameWidth: 384,
+        frameHeight: 256,
+        frameTypeName: "KEY_FRAME",
+        showFrame: true,
+        uniformTiles: true,
+        tileCols: 2,
+        tileRows: 2,
+        tileWidthsSb: [3, 3],
+        tileHeightsSb: [2, 2],
+      },
+    }],
+    obus: [{
+      obuId: 1,
+      frameId: 0,
+      type: { code: 6, name: "OBU_FRAME" },
+      byteRange: { start: 0, length: 100 },
+      header: { size: 2 },
+      syntaxNodeIds: [],
+      frameHeaderSummary: {
+        frameWidth: 384,
+        frameHeight: 256,
+        frameTypeName: "KEY_FRAME",
+        showFrame: true,
+        uniformTiles: true,
+        tileCols: 2,
+        tileRows: 2,
+        tileWidthsSb: [3, 3],
+        tileHeightsSb: [2, 2],
+      },
+      tileGroupSummary: {
+        tileCols: 2,
+        tileRows: 2,
+        tiles: [
+          { tileNum: 0, tileRow: 0, tileCol: 0, tileSize: 1299 },
+          { tileNum: 1, tileRow: 0, tileCol: 1, tileSize: 840 },
+          { tileNum: 2, tileRow: 1, tileCol: 0, tileSize: 342 },
+          { tileNum: 3, tileRow: 1, tileCol: 1, tileSize: 1089 },
+        ],
+      },
+    }],
+    syntaxNodes: [{ nodeId: 0, path: "sequence_header.use_128x128_superblock", value: 0 }],
+    diagnostics: [],
+    summary: { frameCount: 1, obuCount: 1, errorCount: 0, warningCount: 0 },
+  };
+  app.state.selectedFrameId = 0;
+  app.state.view = "frame";
+  app.state.analysisMode = "coding-flow";
+  app.state.overlayLayer = "partition";
+  app.state.overlay = {
+    schemaVersion: 1,
+    producer: "test",
+    features: ["partition"],
+    frames: [{ frameId: 0, width: 384, height: 256, blocks: [{ blockId: 0, x: 0, y: 0, width: 64, height: 64, plane: 0, partition: "PARTITION_NONE" }] }],
+  };
+  app.state.previews.set("picture:1", { status: "ready", url: "blob:tiles-test" });
+  context.BlockOverlayRenderer = class {
+    render() {}
+    destroy() {}
+  };
+  context.requestAnimationFrame = (cb) => { cb(); return 1; };
+  context.cancelAnimationFrame = () => {};
+  context.attachPreviewPan = () => ({ zoomTo() {}, reset() {} });
+  await vm.runInContext("renderFramePreview()", context);
+  assert.match(viewport.innerHTML, /class="tile-grid "/);
+  assert.match(viewport.innerHTML, /<line x1="192" y1="0" x2="192" y2="256"><\/line>/);
+  assert.match(viewport.innerHTML, /<line x1="0" y1="128" x2="384" y2="128"><\/line>/);
+  assert.match(viewport.innerHTML, /class="tile-badges "/);
+  assert.match(viewport.innerHTML, /T0 · 1\.3 KiB/);
+  assert.match(viewport.innerHTML, /T1 · 840 B/);
+  assert.match(viewport.innerHTML, /T2 · 342 B/);
+  assert.match(viewport.innerHTML, /T3 · 1\.1 KiB/);
+  assert.match(viewport.innerHTML, /id="tile-grid-toggle"[^>]*checked/);
+  assert.match(viewport.innerHTML, /Tile grid \(2×2\)/);
+  assert.doesNotMatch(viewport.innerHTML, /\bstyle=/);
+});
+
+test("H.264 GUI renders multi-slice 16x16 MB partition, MV fetch, Top-Down SPS/PPS/Slice Inspector, and factual RC", async () => {
+  const fetchedUrls = [];
+  const harness = await client(async (url) => {
+    fetchedUrls.push(url);
+    if (url === "/api/health") return Response.json({ capabilities: { framePreview: true, containerAnalysis: true } });
+    return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png" } });
+  });
+  const { app, context, elements } = harness;
+  const { viewport } = picturePreviewDom(harness);
+  app.state.file = { name: "wide_h264.mp4" };
+  app.state.bytes = new Uint8Array([0, 0, 0, 1, 0x67]);
+  app.state.report = {
+    source: { name: "wide_h264.mp4", format: "mp4", codec: "h264", size: 8192 },
+    container: { codec: "h264", width: 384, height: 128 },
+    frames: [{
+      frameId: 0,
+      decodeIndex: 0,
+      timestamp: 0,
+      declaredSize: 4096,
+      obuIds: [0, 1, 2, 3],
+      headerSummary: {
+        frameWidth: 384,
+        frameHeight: 128,
+        frameTypeName: "IDR",
+        showFrame: true,
+        codingUnitSize: 16,
+        mbCols: 24,
+        mbRows: 8,
+        baseQp: 24,
+        slices: [
+          { sliceIndex: 0, sliceType: "I", firstMbInSlice: 0, sliceQp: 24, obuId: 2, byteSize: 2048 },
+          { sliceIndex: 1, sliceType: "I", firstMbInSlice: 96, sliceQp: 25, obuId: 3, byteSize: 2048 },
+        ],
+      },
+    }],
+    obus: [
+      { obuId: 0, frameId: 0, type: { code: 7, name: "SPS" }, byteRange: { start: 0, length: 24 }, header: {}, syntaxStatus: "parsed" },
+      { obuId: 1, frameId: 0, type: { code: 8, name: "PPS" }, byteRange: { start: 24, length: 8 }, header: {}, syntaxStatus: "parsed" },
+      {
+        obuId: 2, frameId: 0, type: { code: 5, name: "IDR_SLICE" }, byteRange: { start: 32, length: 2048 }, header: {}, syntaxStatus: "parsed",
+        frameHeaderSummary: {
+          frameWidth: 384, frameHeight: 128, frameTypeName: "IDR", showFrame: true,
+          codingUnitSize: 16, mbCols: 24, mbRows: 8, baseQp: 24,
+          slices: [
+            { sliceIndex: 0, sliceType: "I", firstMbInSlice: 0, sliceQp: 24, obuId: 2, byteSize: 2048 },
+            { sliceIndex: 1, sliceType: "I", firstMbInSlice: 96, sliceQp: 25, obuId: 3, byteSize: 2048 },
+          ],
+        },
+      },
+      { obuId: 3, frameId: 0, type: { code: 5, name: "IDR_SLICE" }, byteRange: { start: 2080, length: 2048 }, header: {}, syntaxStatus: "parsed" },
+    ],
+    syntaxNodes: [
+      { nodeId: 0, obuId: 0, path: "sps.profile_idc", value: 100, coding: "u(8)" },
+      { nodeId: 1, obuId: 1, path: "pps.pic_init_qp_minus26", value: -2, coding: "se(v)" },
+      { nodeId: 2, obuId: 2, path: "slice_header.slice_qp", value: 24, coding: "inferred" },
+    ],
+    diagnostics: [],
+    summary: { frameCount: 1, obuCount: 4, errorCount: 0, warningCount: 0 },
+  };
+  app.state.selectedFrameId = 0;
+  app.state.selection = { kind: "obu", id: 2 };
+  app.state.view = "frame";
+  app.state.analysisMode = "coding-flow";
+  app.state.previews.set("picture:2", { status: "ready", url: "blob:h264-frame" });
+  context.requestAnimationFrame = (cb) => { cb(); return 1; };
+  context.cancelAnimationFrame = () => {};
+  context.attachPreviewPan = () => Object.assign(() => {}, { zoomTo() {}, reset() {} });
+
+  await vm.runInContext("renderFramePreview()", context);
+  assert.match(viewport.innerHTML, /16×16 MB grid/);
+  assert.match(viewport.innerHTML, /class="slice-grid "/);
+  assert.match(viewport.innerHTML, /S0 · I · QP 24/);
+  assert.match(viewport.innerHTML, /S1 · I · QP 25/);
+  assert.doesNotMatch(viewport.innerHTML, /\bstyle=/);
+
+  // Top-Down Inspector renders SPS -> PPS -> Slice Header
+  vm.runInContext("renderInspector(state.report.obus[2], null, null)", context);
+  const inspectorHtml = elements.get("inspector").innerHTML;
+  assert.match(inspectorHtml, /SPS/);
+  assert.match(inspectorHtml, /PPS/);
+  assert.match(inspectorHtml, /Slice Header/);
+  assert.match(inspectorHtml, /NALU 2/);
+
+  // Overview Rate Control card stays strictly factual (Unknown + Base QP 24)
+  app.state.view = "overview";
+  vm.runInContext("renderViewport(state.report.obus[2], null)", context);
+  assert.match(viewport.innerHTML, /Rate control mode<\/span><b>Unknown<\/b>/);
+  assert.match(viewport.innerHTML, /Base QP<\/span><b>24<\/b>/);
+
+  // Switching to Motion (MV) requests FFmpeg codecview overlay
+  app.state.view = "frame";
+  app.state.analysisMode = "simple-motion";
+  await vm.runInContext("renderFramePreview()", context);
+  assert.ok(fetchedUrls.includes("/api/preview?frame=0&overlay=mv"));
+});
+
+test("H.265/HEVC and VP9 GUI render CTU/SB tile partitions, Top-Down Inspectors, and factual RC", async () => {
+  const harness = await client(async () => health());
+  const { app, context, elements } = harness;
+  const { viewport } = picturePreviewDom(harness);
+  context.requestAnimationFrame = (cb) => { cb(); return 1; };
+  context.cancelAnimationFrame = () => {};
+  context.attachPreviewPan = () => Object.assign(() => {}, { zoomTo() {}, reset() {} });
+
+  // 1. HEVC (CTU=32, 2x2 tiles)
+  app.state.file = { name: "tiles_hevc.mp4" };
+  app.state.report = {
+    source: { name: "tiles_hevc.mp4", format: "mp4", codec: "hevc", size: 4096 },
+    container: { codec: "hevc", width: 256, height: 128 },
+    frames: [{
+      frameId: 0, decodeIndex: 0, timestamp: 0, declaredSize: 2048, obuIds: [0, 1, 2, 3],
+      headerSummary: {
+        frameWidth: 256, frameHeight: 128, frameTypeName: "IDR", showFrame: true,
+        codingUnitSize: 32, ctuCols: 8, ctuRows: 4, baseQp: 28,
+        tileCols: 2, tileRows: 2, tileWidthsSb: [4, 4], tileHeightsSb: [2, 2],
+      },
+    }],
+    obus: [
+      { obuId: 0, frameId: 0, type: { code: 32, name: "VPS_NUT" }, byteRange: { start: 0, length: 24 }, header: {}, syntaxStatus: "parsed" },
+      { obuId: 1, frameId: 0, type: { code: 33, name: "SPS_NUT" }, byteRange: { start: 24, length: 32 }, header: {}, syntaxStatus: "parsed" },
+      { obuId: 2, frameId: 0, type: { code: 34, name: "PPS_NUT" }, byteRange: { start: 56, length: 12 }, header: {}, syntaxStatus: "parsed" },
+      {
+        obuId: 3, frameId: 0, type: { code: 19, name: "IDR_W_RADL" }, byteRange: { start: 68, length: 2000 }, header: {}, syntaxStatus: "parsed",
+        frameHeaderSummary: {
+          frameWidth: 256, frameHeight: 128, frameTypeName: "IDR", showFrame: true,
+          codingUnitSize: 32, ctuCols: 8, ctuRows: 4, baseQp: 28,
+          tileCols: 2, tileRows: 2, tileWidthsSb: [4, 4], tileHeightsSb: [2, 2],
+        },
+      },
+    ],
+    syntaxNodes: [
+      { nodeId: 0, obuId: 0, path: "vps.vps_max_layers_minus1", value: 0, coding: "u(6)" },
+      { nodeId: 1, obuId: 1, path: "sps.ctu_size", value: 32, coding: "inferred" },
+      { nodeId: 2, obuId: 2, path: "pps.tiles_enabled_flag", value: 1, coding: "u(1)" },
+      { nodeId: 3, obuId: 3, path: "slice_header.slice_qp", value: 28, coding: "inferred" },
+    ],
+    diagnostics: [],
+    summary: { frameCount: 1, obuCount: 4, errorCount: 0, warningCount: 0 },
+  };
+  app.state.selectedFrameId = 0;
+  app.state.selection = { kind: "obu", id: 3 };
+  app.state.view = "frame";
+  app.state.analysisMode = "coding-flow";
+  app.state.previews.set("picture:3", { status: "ready", url: "blob:hevc-frame" });
+  await vm.runInContext("renderFramePreview()", context);
+  assert.match(viewport.innerHTML, /32×32 CTU grid/);
+  assert.match(viewport.innerHTML, /class="tile-grid "/);
+  assert.match(viewport.innerHTML, /Tile grid \(2×2\)/);
+  assert.doesNotMatch(viewport.innerHTML, /\bstyle=/);
+  vm.runInContext("renderInspector(state.report.obus[3], null, null)", context);
+  assert.match(elements.get("inspector").innerHTML, /VPS/);
+  assert.match(elements.get("inspector").innerHTML, /SPS/);
+  assert.match(elements.get("inspector").innerHTML, /PPS/);
+  assert.match(elements.get("inspector").innerHTML, /Slice Segment Header/);
+
+  // 2. VP9 (64x64 SB, 2x1 tiles)
+  app.state.file = { name: "tiles_vp9.ivf" };
+  app.state.report = {
+    source: { name: "tiles_vp9.ivf", format: "ivf", codec: "vp9", size: 4096 },
+    container: { codec: "VP90", width: 256, height: 128 },
+    frames: [{
+      frameId: 0, decodeIndex: 0, timestamp: 0, declaredSize: 1800, obuIds: [0],
+      headerSummary: {
+        frameWidth: 256, frameHeight: 128, frameTypeName: "KEY_FRAME", showFrame: true,
+        profile: 0, bitDepth: 8, baseQIdx: 96, codingUnitSize: 64,
+        tileCols: 2, tileRows: 1, tileColsLog2: 1, tileRowsLog2: 0,
+        tileWidthsSb: [2, 2], tileHeightsSb: [2],
+      },
+    }],
+    obus: [{
+      obuId: 0, frameId: 0, type: { code: 0, name: "VP9_FRAME" }, byteRange: { start: 32, length: 1800 }, header: {}, syntaxStatus: "parsed",
+      frameHeaderSummary: {
+        frameWidth: 256, frameHeight: 128, frameTypeName: "KEY_FRAME", showFrame: true,
+        profile: 0, bitDepth: 8, baseQIdx: 96, codingUnitSize: 64,
+        tileCols: 2, tileRows: 1, tileColsLog2: 1, tileRowsLog2: 0,
+        tileWidthsSb: [2, 2], tileHeightsSb: [2],
+      },
+    }],
+    syntaxNodes: [
+      { nodeId: 0, obuId: 0, path: "vp9_uncompressed_header.base_q_idx", value: 96, coding: "f(8)" },
+      { nodeId: 1, obuId: 0, path: "vp9_uncompressed_header.tile_cols_log2", value: 1, coding: "u(1)" },
+    ],
+    diagnostics: [],
+    summary: { frameCount: 1, obuCount: 1, errorCount: 0, warningCount: 0 },
+  };
+  app.state.selectedFrameId = 0;
+  app.state.selection = { kind: "obu", id: 0 };
+  app.state.view = "frame";
+  app.state.analysisMode = "coding-flow";
+  app.state.previews.set("picture:0", { status: "ready", url: "blob:vp9-frame" });
+  await vm.runInContext("renderFramePreview()", context);
+  assert.match(viewport.innerHTML, /64×64 SB grid/);
+  assert.match(viewport.innerHTML, /class="tile-grid "/);
+  assert.match(viewport.innerHTML, /Tile grid \(2×1\)/);
+  assert.doesNotMatch(viewport.innerHTML, /\bstyle=/);
+  vm.runInContext("renderInspector(state.report.obus[0], null, null)", context);
+  const vp9Insp = elements.get("inspector").innerHTML;
+  assert.match(vp9Insp, /Frame &amp; Display/);
+  assert.match(vp9Insp, /References &amp; 8-Slot DPB/);
+  assert.match(vp9Insp, /Tile Layout/);
+  assert.match(vp9Insp, /Uncompressed Header Syntax/);
+  app.state.view = "overview";
+  vm.runInContext("renderViewport(state.report.obus[0], null)", context);
+  assert.match(viewport.innerHTML, /Rate control mode<\/span><b>Unknown<\/b>/);
+  assert.match(viewport.innerHTML, /Base Q index<\/span><b>96<\/b>/);
+});
+
+
+

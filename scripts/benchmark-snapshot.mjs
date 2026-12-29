@@ -10,14 +10,14 @@ import {
   writeReportSnapshot,
 } from "../src/snapshot-store.js";
 
-const obuCount = Number(process.env.AV1SCOPE_SNAPSHOT_BENCH_OBUS ?? 10_000);
+const obuCount = Number((process.env.OVA_SNAPSHOT_BENCH_OBUS ?? process.env.AV1SCOPE_SNAPSHOT_BENCH_OBUS) ?? 10_000);
 if (!Number.isSafeInteger(obuCount) || obuCount < 1) {
-  throw new Error("AV1SCOPE_SNAPSHOT_BENCH_OBUS must be a positive safe integer");
+  throw new Error("OVA_SNAPSHOT_BENCH_OBUS must be a positive safe integer");
 }
 
 const unit = Buffer.from([0x7a, 0x18, ...Buffer.alloc(24, 0x55)]);
 const report = analyzeBuffer(Buffer.concat(Array(obuCount).fill(unit)), { maxObus: obuCount });
-const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-snapshot-benchmark-"));
+const root = await mkdtemp(path.join(os.tmpdir(), "ova-snapshot-benchmark-"));
 
 try {
   const writeStarted = performance.now();

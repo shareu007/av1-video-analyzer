@@ -1,0 +1,2 @@
+# Placeholder for optional bundled Node.js, FFmpeg, and native workers.
+# Run `node desktop/scripts/fetch-windows-runtime.mjs` + `stage-resources.mjs` to populate.

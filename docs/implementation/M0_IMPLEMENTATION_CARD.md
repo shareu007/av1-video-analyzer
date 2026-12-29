@@ -26,7 +26,7 @@
 - IVF header/frame layout：结构参考解析器；
 - OBU header/size：结构参考解析器；
 - 不使用 FFmpeg/libaom 推导字段；
-- 报告固定标记 `av1scope-m0-node-reference` 与 parser version。
+- 报告固定标记 `open-video-analyzer-node-reference` 与 parser version。
 
 ## 契约影响
 
@@ -57,7 +57,7 @@
 
 ## Owner / Reviewer
 
-- Owner：AV1Scope Core Team
+- Owner：OpenVideoAnalyzer Core Team
 - Required reviewers：AV1 Parser、Runtime/Security、QA
 
 ## Ready Gate

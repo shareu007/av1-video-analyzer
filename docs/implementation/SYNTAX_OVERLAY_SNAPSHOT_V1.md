@@ -46,8 +46,8 @@ GUI 默认只在每个 OBU 的多个版本中选择一个，用户可显式切�
 ## CLI
 
 ```bash
-av1scope merge-derived PARENT_ID DERIVED_ID... --snapshot-dir ./snapshots --output overlay.json
-av1scope replay-overlay OVERLAY_ID --snapshot-dir ./snapshots --output overlay.json
+ova merge-derived PARENT_ID DERIVED_ID... --snapshot-dir ./snapshots --output overlay.json
+ova replay-overlay OVERLAY_ID --snapshot-dir ./snapshots --output overlay.json
 ```
 
 `merge-derived` 的输出是已发布 manifest；`replay-overlay` 重新验证父/派生绑定和 overlay 内容后输出规范化 JSON。

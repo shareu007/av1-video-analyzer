@@ -17,7 +17,7 @@ if (compiler === null) {
   process.exit(0);
 }
 
-const temporary = await mkdtemp(path.join(os.tmpdir(), "av1scope-abi-"));
+const temporary = await mkdtemp(path.join(os.tmpdir(), "ova-abi-"));
 try {
   const objectPath = path.join(temporary, "abi-smoke.o");
   const result = spawnSync(compiler, [
@@ -105,8 +105,8 @@ try {
     );
     const adapterBuild = spawnSync(compiler, [
       "-std=c11", "-pedantic", "-Wall", "-Wextra", "-Werror",
-      "-DAV1SCOPE_ADAPTER_BUILD=1",
-      "-DAV1SCOPE_LIBAOM_BUILD_ID=\"test-patched-fork-build-0000000000000001\"",
+      "-DOVA_ADAPTER_BUILD=1",
+      "-DOVA_LIBAOM_BUILD_ID=\"test-patched-fork-build-0000000000000001\"",
       "-I", "native/include",
       "native/libaom_inspection_adapter.c",
       "native/test/libaom-patch-stub.c",

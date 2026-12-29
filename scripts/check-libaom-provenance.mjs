@@ -5,10 +5,10 @@ import path from "node:path";
 
 import { validateLibaomBuildManifest } from "../src/libaom-provenance.js";
 
-const manifestPath = process.env.AV1SCOPE_LIBAOM_BUILD_MANIFEST;
+const manifestPath = (process.env.OVA_LIBAOM_BUILD_MANIFEST ?? process.env.AV1SCOPE_LIBAOM_BUILD_MANIFEST);
 if (!manifestPath) {
-  if (process.env.AV1SCOPE_REQUIRE_LIBAOM_PRODUCER === "1") {
-    assert.fail("libaom producer release gate requires AV1SCOPE_LIBAOM_BUILD_MANIFEST");
+  if ((process.env.OVA_REQUIRE_LIBAOM_PRODUCER ?? process.env.AV1SCOPE_REQUIRE_LIBAOM_PRODUCER) === "1") {
+    assert.fail("libaom producer release gate requires OVA_LIBAOM_BUILD_MANIFEST");
   }
   process.stdout.write("libaom producer provenance blocked: fixed fork/build manifest not configured\n");
   process.exit(0);
@@ -52,7 +52,7 @@ const inventoryBytes = await readBundleFile(
 );
 const inventory = JSON.parse(inventoryBytes);
 assert.equal(inventory.schemaVersion, 1, "unsupported license inventory schema");
-assert.equal(inventory.kind, "av1scope-license-inventory", "invalid license inventory kind");
+assert.equal(inventory.kind, "ova-license-inventory", "invalid license inventory kind");
 assert.equal(inventory.buildId, manifest.buildId, "license inventory build mismatch");
 assert.ok(Array.isArray(inventory.components), "license inventory components are required");
 const libaomLicense = inventory.components.find((item) => item?.name === "libaom");
@@ -79,9 +79,9 @@ assert.ok(Array.isArray(sbom.components), "SBOM components are required");
 const component = (name) => sbom.components.find((item) => item?.name === name);
 assert.equal(component("libaom")?.version, manifest.source.version, "SBOM libaom version mismatch");
 const expectedHashes = new Map([
-  ["av1scope-libaom-builtin-patch", manifest.artifacts.patchLibrary.sha256],
-  ["av1scope-libaom-inspection-adapter", manifest.artifacts.inspectionAdapter.sha256],
-  ["av1scope-inspection-worker", manifest.artifacts.inspectionWorker.sha256],
+  ["ova-libaom-builtin-patch", manifest.artifacts.patchLibrary.sha256],
+  ["ova-libaom-inspection-adapter", manifest.artifacts.inspectionAdapter.sha256],
+  ["ova-inspection-worker", manifest.artifacts.inspectionWorker.sha256],
 ]);
 for (const [name, expected] of expectedHashes) {
   assert.ok(

@@ -32,7 +32,7 @@ async function indexedFixture(root) {
 }
 
 test("snapshot query filters nested fields, projects paths and resumes with a stable token", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-query-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-query-"));
   try {
     const snapshot = await fixture(root);
     const request = {
@@ -47,7 +47,7 @@ test("snapshot query filters nested fields, projects paths and resumes with a st
       limit: 1,
     };
     const first = await querySnapshot(root, snapshot.snapshotId, request);
-    assert.equal(first.kind, "av1scope-snapshot-query-page");
+    assert.equal(first.kind, "ova-snapshot-query-page");
     assert.equal(first.sourceTotal, 4);
     assert.equal(first.matchedCount, 1);
     assert.deepEqual(first.records, [{
@@ -80,7 +80,7 @@ test("snapshot query filters nested fields, projects paths and resumes with a st
 });
 
 test("snapshot query supports boolean, membership, substring and existence operators", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-query-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-query-"));
   try {
     const snapshot = await fixture(root);
     const result = await querySnapshot(root, snapshot.snapshotId, {
@@ -113,7 +113,7 @@ test("snapshot query supports boolean, membership, substring and existence opera
 });
 
 test("snapshot query rejects unsafe expressions, mismatched tokens and damaged chunks", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-query-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-query-"));
   try {
     const snapshot = await fixture(root);
     await assert.rejects(querySnapshot(root, snapshot.snapshotId, {
@@ -161,7 +161,7 @@ test("snapshot query observes cancellation before scanning", async () => {
 });
 
 test("snapshot query sidecar skips chunks without changing records or page tokens", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-query-index-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-query-index-"));
   try {
     const snapshot = await indexedFixture(root);
     const request = {
@@ -246,7 +246,7 @@ test("snapshot query sidecar skips chunks without changing records or page token
 });
 
 test("snapshot query rebuilds a damaged sidecar from verified chunks", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-query-index-repair-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-query-index-repair-"));
   try {
     const snapshot = await indexedFixture(root);
     const request = {

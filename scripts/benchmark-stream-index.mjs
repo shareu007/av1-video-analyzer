@@ -18,15 +18,15 @@ function encodeLeb128(value) {
   return Buffer.from(bytes);
 }
 
-const sourceBytes = Number(process.env.AV1SCOPE_STREAM_BENCH_BYTES ?? 1024 ** 3);
+const sourceBytes = Number((process.env.OVA_STREAM_BENCH_BYTES ?? process.env.AV1SCOPE_STREAM_BENCH_BYTES) ?? 1024 ** 3);
 if (!Number.isSafeInteger(sourceBytes) || sourceBytes < 16) {
-  throw new Error("AV1SCOPE_STREAM_BENCH_BYTES must be a safe integer >= 16");
+  throw new Error("OVA_STREAM_BENCH_BYTES must be a safe integer >= 16");
 }
 
-const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-stream-benchmark-"));
+const directory = await mkdtemp(path.join(os.tmpdir(), "ova-stream-benchmark-"));
 const inputPath = path.join(directory, "sparse-1g.obu");
 const snapshotRoot = path.join(directory, "snapshots");
-const denseObuCount = Number(process.env.AV1SCOPE_STREAM_BENCH_OBUS ?? 100_000);
+const denseObuCount = Number((process.env.OVA_STREAM_BENCH_OBUS ?? process.env.AV1SCOPE_STREAM_BENCH_OBUS) ?? 100_000);
 
 try {
   const handle = await open(inputPath, "wx");

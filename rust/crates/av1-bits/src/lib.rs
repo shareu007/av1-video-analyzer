@@ -53,9 +53,7 @@ impl<'a> BitReader<'a> {
         let start_bit = start_byte
             .checked_mul(8)
             .ok_or(BitReadError::RangeOverflow)?;
-        let end_bit = end_byte
-            .checked_mul(8)
-            .ok_or(BitReadError::RangeOverflow)?;
+        let end_bit = end_byte.checked_mul(8).ok_or(BitReadError::RangeOverflow)?;
         Ok(Self {
             input,
             start_bit,
@@ -148,7 +146,7 @@ mod tests {
         let input = [0b1011_0001, 0b0110_0000];
         let mut reader = BitReader::new(&input, 0, input.len()).unwrap();
         assert_eq!(reader.read_bits(4).unwrap(), 0b1011);
-        assert_eq!(reader.read_bits(6).unwrap(), 0b000101);
+        assert_eq!(reader.read_bits(6).unwrap(), 0b00_0101);
         assert_eq!(reader.position(), 10);
         assert_eq!(reader.remaining(), 6);
     }

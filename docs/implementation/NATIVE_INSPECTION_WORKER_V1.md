@@ -2,7 +2,7 @@
 
 > 已由 [Native Inspection Worker v2](./NATIVE_INSPECTION_WORKER_V2.md) 取代；本文只保留旧 framing 记录。
 
-`av1scope.native-inspection-worker.v1` 把 instrumented decoder 隔离在一次性进程中，并在同一个 decoder session 内按 decode order 处理整组 frame sample，保留 AV1 reference/CDF 状态。
+`ova.native-inspection-worker.v1` 把 instrumented decoder 隔离在一次性进程中，并在同一个 decoder session 内按 decode order 处理整组 frame sample，保留 AV1 reference/CDF 状态。
 
 ## Request
 

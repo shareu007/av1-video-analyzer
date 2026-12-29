@@ -5,10 +5,10 @@
 #include <sys/resource.h>
 #endif
 
-#include "av1scope_worker_limits.h"
+#include "ova_worker_limits.h"
 
 int main(void) {
-  if (!av1scope_apply_worker_limits()) {
+  if (!ova_apply_worker_limits()) {
     return 2;
   }
 #if defined(__unix__) || defined(__APPLE__)

@@ -234,7 +234,7 @@ export async function analyzeBatchDirectory(
   const diagnosticCodes = mergeCounts(successful.map(({ diagnosticCodes: counts }) => counts));
   return {
     schemaVersion: 1,
-    kind: "av1scope-batch-analysis",
+    kind: "ova-batch-analysis",
     rootName: path.basename(enumerated.root),
     configuration: {
       recursive: Boolean(recursive),
@@ -266,9 +266,9 @@ export async function analyzeBatchDirectory(
       diagnosticCodes,
     },
     provenance: {
-      parser: "av1scope-structural-parser",
+      parser: "ova-structural-parser",
       parserVersion: PARSER_VERSION,
-      implementation: "av1scope-m0-node-reference",
+      implementation: "open-video-analyzer-node-reference",
     },
   };
 }

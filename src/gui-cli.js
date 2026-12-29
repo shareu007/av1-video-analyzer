@@ -2,9 +2,9 @@ import { inspectGuiPreflight } from "./gui-preflight.js";
 import { startGuiServer } from "./gui-server.js";
 import { resolveGuiNativeWorkers } from "./native-worker-discovery.js";
 
-const HELP = `AV1Scope GUI
+const HELP = `OpenVideoAnalyzer GUI
 
-Usage: av1scope-gui [--host 127.0.0.1] [--port 4173] [--snapshot-dir PATH|--no-snapshot] [--ffmpeg-bundle-manifest PATH|--no-ffmpeg-bundle] [--native-demux-worker PATH] [--native-inspection-worker PATH] [--no-native-workers] [--check]
+Usage: open-video-analyzer-gui [--host 127.0.0.1] [--port 4173] [--snapshot-dir PATH|--no-snapshot] [--ffmpeg-bundle-manifest PATH|--no-ffmpeg-bundle] [--native-demux-worker PATH] [--native-inspection-worker PATH] [--no-native-workers] [--check]
 `;
 
 function parsePort(value) {
@@ -19,7 +19,7 @@ export function parseGuiArguments(args) {
   const options = {
     host: "127.0.0.1",
     port: 4173,
-    snapshotDirectory: ".av1scope-cache",
+    snapshotDirectory: ".ova-cache",
     nativeDemuxWorkerExecutable: null,
     nativeInspectionWorkerExecutable: null,
     nativeWorkerAutodiscovery: true,
@@ -105,7 +105,7 @@ export async function runGuiCli(args, {
     return { status: report.ok ? 0 : 1, server: null, report };
   }
   const { server, url } = await startServer(resolvedRuntimeOptions);
-  stdout.write(`AV1Scope GUI listening on ${url}\n`);
+  stdout.write(`OpenVideoAnalyzer GUI listening on ${url}\n`);
   return { status: 0, server, url };
 }
 
@@ -119,7 +119,7 @@ export async function mainGui() {
       process.on("SIGTERM", stop);
     }
   } catch (error) {
-    process.stderr.write(`av1scope-gui: ${error.message}\n`);
+    process.stderr.write(`open-video-analyzer-gui: ${error.message}\n`);
     process.exitCode = 1;
   }
 }

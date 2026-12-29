@@ -1,4 +1,4 @@
-export const BLOCK_GOLDEN_KIND = "av1scope-block-golden-suite";
+export const BLOCK_GOLDEN_KIND = "ova-block-golden-suite";
 export const BLOCK_GOLDEN_SCHEMA_VERSION = 1;
 export const REQUIRED_BLOCK_GOLDEN_COVERAGE = Object.freeze([
   "compoundReference",

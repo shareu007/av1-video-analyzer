@@ -9,14 +9,14 @@
 #include <unistd.h>
 #endif
 
-#include "av1scope_worker_sandbox.h"
+#include "ova_worker_sandbox.h"
 
 int main(void) {
-  if (!av1scope_worker_sandbox_is_supported()) {
+  if (!ova_worker_sandbox_is_supported()) {
     puts("sandbox unsupported");
     return 0;
   }
-  if (!av1scope_apply_worker_sandbox()) {
+  if (!ova_apply_worker_sandbox()) {
     return 2;
   }
 #if defined(__linux__)

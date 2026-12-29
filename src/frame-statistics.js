@@ -1,9 +1,21 @@
-export const FRAME_STATISTICS_SCHEMA_VERSION = "av1scope.frame-statistics.v1";
+export const FRAME_STATISTICS_SCHEMA_VERSION = "ova.frame-statistics.v1";
 
 const DEFAULT_MAX_POINTS = 2_048;
 const DEFAULT_MAX_GOPS = 4_096;
 const DEFAULT_MAX_ANOMALIES = 1_000;
-const KEY_FRAME_TYPES = new Set(["KEY", "INTRA_ONLY", "SWITCH"]);
+const KEY_FRAME_TYPES = new Set([
+  "KEY",
+  "KEY_FRAME",
+  "INTRA_ONLY",
+  "INTRA_ONLY_FRAME",
+  "SWITCH",
+  "SWITCH_FRAME",
+  "IDR",
+  "I",
+  "CRA",
+  "BLA",
+  "IRAP",
+]);
 
 function integerText(value) {
   if (typeof value === "bigint") return value.toString(10);

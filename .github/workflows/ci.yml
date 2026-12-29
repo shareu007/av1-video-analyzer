@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "main"
+      - "feat/**"
+  pull_request:
+
+jobs:
+  checks-and-tests:
+    name: Checks, Node Tests & Rust Workspace
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Run check suite
+        run: npm run check
+
+      - name: Run Node test suite
+        run: npm test
+
+      - name: Run Rust workspace checks
+        run: npm run check:rust

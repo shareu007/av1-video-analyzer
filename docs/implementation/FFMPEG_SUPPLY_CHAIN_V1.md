@@ -2,7 +2,7 @@
 
 ## 结论
 
-当前系统 FFmpeg 只允许作为开发和差分验证依赖，不允许直接复制到 AV1Scope 发行包。本机证据为 FFmpeg `7.1.3-0+deb13u1`、Debian hardened shared build、`libavformat 61.7.100`、`libavcodec 61.19.101`、`libavutil 59.39.100`；configure 含 `--enable-gpl`，动态依赖面也远超 demux 最小集合。
+当前系统 FFmpeg 只允许作为开发和差分验证依赖，不允许直接复制到 OpenVideoAnalyzer 发行包。本机证据为 FFmpeg `7.1.3-0+deb13u1`、Debian hardened shared build、`libavformat 61.7.100`、`libavcodec 61.19.101`、`libavutil 59.39.100`；configure 含 `--enable-gpl`，动态依赖面也远超 demux 最小集合。
 
 这是一道自动工程门禁，不是法律意见。最终许可证结论仍需发行/法务评审。
 

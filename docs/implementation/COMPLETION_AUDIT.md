@@ -1,6 +1,6 @@
-# AV1Scope 项目完成度审计
+# OpenVideoAnalyzer 项目完成度审计
 
-审计基线：`AV1Scope_System_Design.docx`、`DEVELOPMENT_WORKFLOW.md`、当前源码、自动化测试与实测命令。2026-08-21 本环境没有可用浏览器或 Rust/cargo；因此 GUI 视觉/FPS 和 Rust 生产工具链不计为已验证。
+审计基线：`OpenVideoAnalyzer_System_Design.docx`、`DEVELOPMENT_WORKFLOW.md`、当前源码、自动化测试与实测命令。2026-08-21 本环境没有可用浏览器或 Rust/cargo；因此 GUI 视觉/FPS 和 Rust 生产工具链不计为已验证。
 
 ## 已有直接证据
 

@@ -67,7 +67,7 @@ Writer 在 `<root>` 下写唯一隐藏临时目录，chunk 完成后写 manifest
 
 ## 源文件绑定与按需检查
 
-流式 `index` 的 `header.source` 记录 `size` 和 `sha256-first-last-64k-v1` 指纹：SHA-256 输入依次为 `av1scope-source-v1\0<size>\0`、文件开头最多 64 KiB、文件结尾不与开头重叠的最多 64 KiB。绝对路径不进入 snapshot。
+流式 `index` 的 `header.source` 记录 `size` 和 `sha256-first-last-64k-v1` 指纹：SHA-256 输入依次为 `ova-source-v1\0<size>\0`、文件开头最多 64 KiB、文件结尾不与开头重叠的最多 64 KiB。绝对路径不进入 snapshot。
 
 GUI 只能在用户明确选择文件、大小和指纹均匹配后读取 indexed payload range。`POST /api/snapshots/:id/inspect/:obuId` 接受规范 padded Base64，单个目标 payload 和 Sequence/Frame Header context 各不得超过 256 KiB；服务端重新从已校验 snapshot 读取记录并核对 OBU ID、类型、顺序、layer 和 payload 长度。Sequence/Metadata/Tile Group 要求完整 payload，Frame Header/Frame 可使用有界前缀；独立 Tile Group 必须提供更早 Sequence Header 和同层 Frame Header context。返回 SyntaxNode 的 bit range 是源文件绝对范围。该响应不写回、不改变 v1 snapshot ID，而是按 `DERIVED_SYNTAX_SNAPSHOT_V1.md` 原子冻结为独立派生 Snapshot。
 

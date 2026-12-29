@@ -4,7 +4,7 @@
 
 ## 边界
 
-`native/include/av1scope_libaom_patch.h` 是固定 fork 唯一需要实现的私有 C11 接缝。fork 每个 decoder 实例保持完整 reference/CDF/entropy 状态，在 `decode_frame` 的同一线程同步发送逐块事件；不得把 libaom object、internal enum、allocator、callback 或 event pointer 留到调用结束之后。
+`native/include/ova_libaom_patch.h` 是固定 fork 唯一需要实现的私有 C11 接缝。fork 每个 decoder 实例保持完整 reference/CDF/entropy 状态，在 `decode_frame` 的同一线程同步发送逐块事件；不得把 libaom object、internal enum、allocator、callback 或 event pointer 留到调用结束之后。
 
 adapter `native/libaom_inspection_adapter.c` 负责：
 
@@ -42,7 +42,7 @@ npm run native:build:inspection -- \
 
 dirty source 仅在其差量与固定 patch 完全一致时允许开发复用；其它差量失败即停。
 
-release producer 最终必须实现全部七类 feature：partition、mode、motion vector、transform、coefficient、qindex、filter。build ID 是 canonical build inputs 的 SHA-256 前 40 个十六进制字符，完整输入/产物由 `av1scope-libaom-build-manifest` 绑定：源码 repository/revision/archive SHA-256、patch SHA-256、compiler/target、命令、CFLAGS、`SOURCE_DATE_EPOCH`、三个 native artifact SHA-256、license inventory 和 SBOM。
+release producer 最终必须实现全部七类 feature：partition、mode、motion vector、transform、coefficient、qindex、filter。build ID 是 canonical build inputs 的 SHA-256 前 40 个十六进制字符，完整输入/产物由 `ova-libaom-build-manifest` 绑定：源码 repository/revision/archive SHA-256、patch SHA-256、compiler/target、命令、CFLAGS、`SOURCE_DATE_EPOCH`、三个 native artifact SHA-256、license inventory 和 SBOM。
 
 固定 v3.12.1 源码构建必须启用 inspection 和 PIC，并使用 static `libaom.a`，使内部 `ifd_*` 符号只链接进隔离 Worker/adapter，不进入公共产品 ABI：
 
@@ -55,23 +55,23 @@ cmake -S /fixed/src/libaom-v3.12.1 -B /fixed/build/libaom \
 cmake --build /fixed/build/libaom --target aom
 
 cmake -S native -B build/native \
-  -DAV1SCOPE_LIBAOM_SOURCE_DIR=/fixed/src/libaom-v3.12.1 \
-  -DAV1SCOPE_LIBAOM_BUILD_DIR=/fixed/build/libaom \
-  -DAV1SCOPE_LIBAOM_LIBRARY=/fixed/build/libaom/libaom.a \
-  -DAV1SCOPE_LIBAOM_BUILD_ID=<40-hex-build-id>
-cmake --build build/native --target av1scope_inspection_worker
+  -DOVA_LIBAOM_SOURCE_DIR=/fixed/src/libaom-v3.12.1 \
+  -DOVA_LIBAOM_BUILD_DIR=/fixed/build/libaom \
+  -DOVA_LIBAOM_LIBRARY=/fixed/build/libaom/libaom.a \
+  -DOVA_LIBAOM_BUILD_ID=<40-hex-build-id>
+cmake --build build/native --target ova_inspection_worker
 ```
 
-三项 `SOURCE_DIR/BUILD_DIR/LIBRARY` 是原子配置，并与预构建 `AV1SCOPE_LIBAOM_PATCH_LIBRARY`、`AV1SCOPE_INSPECTION_ADAPTER_LIBRARY` 互斥。仓库内 fixture 会实际编译同一 producer 源文件，并验证 feature mask 127、MI 去重、geometry、partition/coeff、双参考/MV、qindex=255、temporal-unit cursor、malformed 和 backpressure。
+三项 `SOURCE_DIR/BUILD_DIR/LIBRARY` 是原子配置，并与预构建 `OVA_LIBAOM_PATCH_LIBRARY`、`OVA_INSPECTION_ADAPTER_LIBRARY` 互斥。仓库内 fixture 会实际编译同一 producer 源文件，并验证 feature mask 127、MI 去重、geometry、partition/coeff、双参考/MV、qindex=255、temporal-unit cursor、malformed 和 backpressure。
 
 ```bash
 cmake -S native -B build/native \
-  -DAV1SCOPE_LIBAOM_PATCH_LIBRARY=/fixed/lib/libav1scope_libaom_patch.a \
-  -DAV1SCOPE_LIBAOM_BUILD_ID=<40-hex-build-id>
-cmake --build build/native --target av1scope_inspection_worker
+  -DOVA_LIBAOM_PATCH_LIBRARY=/fixed/lib/libova_libaom_patch.a \
+  -DOVA_LIBAOM_BUILD_ID=<40-hex-build-id>
+cmake --build build/native --target ova_inspection_worker
 ```
 
-`AV1SCOPE_INSPECTION_ADAPTER_LIBRARY` 仍可接收完整的预构建公共 adapter；它与 `AV1SCOPE_LIBAOM_PATCH_LIBRARY` 互斥。
+`OVA_INSPECTION_ADAPTER_LIBRARY` 仍可接收完整的预构建公共 adapter；它与 `OVA_LIBAOM_PATCH_LIBRARY` 互斥。
 
 ## 最小 fork 差量
 
@@ -84,16 +84,16 @@ cmake --build build/native --target av1scope_inspection_worker
 
 ## Block Golden
 
-`av1scope-block-golden-suite` manifest 绑定每个输入和 expected overlay 的 SHA-256、frame sample ranges、尺寸、来源许可与 producer build ID。验收脚本实际启动配置的 inspection Worker，要求：
+`ova-block-golden-suite` manifest 绑定每个输入和 expected overlay 的 SHA-256、frame sample ranges、尺寸、来源许可与 producer build ID。验收脚本实际启动配置的 inspection Worker，要求：
 
 - runtime producer 为 `libaom-inspect-v1`，build ID 完全一致，feature flags 为 127；
 - 所有规范化 BlockRecord 与 canonical expected overlay 逐字段一致；
 - Golden 集合实际出现 intra partition、inter MV、compound refs/type、MI coordinates、non-zero quant delta、segmentation + qindex（含合法 255）、transform + coefficient summary 和 filter summary。
 
 ```bash
-AV1SCOPE_LIBAOM_BUILD_MANIFEST=/fixed/build-manifest.json \
-AV1SCOPE_LIBAOM_BLOCK_GOLDEN_MANIFEST=/fixed/golden/manifest.json \
-AV1SCOPE_NATIVE_INSPECTION_WORKER=/fixed/bin/av1scope_inspection_worker \
+OVA_LIBAOM_BUILD_MANIFEST=/fixed/build-manifest.json \
+OVA_LIBAOM_BLOCK_GOLDEN_MANIFEST=/fixed/golden/manifest.json \
+OVA_NATIVE_INSPECTION_WORKER=/fixed/bin/ova_inspection_worker \
 npm run check:libaom-release
 ```
 

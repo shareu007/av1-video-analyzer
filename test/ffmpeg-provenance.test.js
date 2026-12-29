@@ -12,7 +12,7 @@ const digest = (value) => value.repeat(64);
 function fixture() {
   const manifest = {
     schemaVersion: 1,
-    kind: "av1scope-ffmpeg-build-manifest",
+    kind: "ova-ffmpeg-build-manifest",
     source: {
       repository: "https://github.com/FFmpeg/FFmpeg.git",
       version: "7.1.5",
@@ -34,7 +34,7 @@ function fixture() {
         "--disable-autodetect",
         "--disable-network",
         "--enable-libaom",
-        "--prefix=/av1scope-ffmpeg",
+        "--prefix=/ova-ffmpeg",
       ],
       commands: [["configure", "${CONFIGURE_FLAGS}"], ["make", "-j4"], ["make", "install"]],
     },
@@ -64,8 +64,8 @@ function fixture() {
     artifacts: {
       ffmpeg: { path: "bin/ffmpeg", sha256: digest("7") },
       ffprobe: { path: "bin/ffprobe", sha256: digest("8") },
-      demuxAdapter: { path: "lib/libav1scope_ffmpeg_demux.so", sha256: digest("9") },
-      demuxWorker: { path: "bin/av1scope_ffmpeg_demux_worker", sha256: digest("a") },
+      demuxAdapter: { path: "lib/libova_ffmpeg_demux.so", sha256: digest("9") },
+      demuxWorker: { path: "bin/ova_ffmpeg_demux_worker", sha256: digest("a") },
       libraries: [
         ["zlib", "1.3.1", "libz.so.1", "b"],
         ["libavutil", "59.39.100", "libavutil.so.59", "c"],
@@ -105,7 +105,7 @@ test("FFmpeg manifest binds LGPL inputs, dependencies, artifacts and compliance"
   );
   assert.equal(
     computeFfmpegSbomSerialNumber("4".repeat(40)),
-    "urn:uuid:920ece8c-0746-505b-b347-0cec044b6c56",
+    "urn:uuid:dc9c9388-195d-5366-ae34-c0ca88198609",
   );
   assert.match(computeFfmpegSbomSerialNumber(manifest.buildId), /^urn:uuid:[0-9a-f-]{36}$/u);
   assert.throws(() => computeFfmpegSbomSerialNumber("not-a-build-id"), /buildId/);

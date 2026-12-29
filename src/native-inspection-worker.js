@@ -4,7 +4,7 @@ import { open } from "node:fs/promises";
 
 import { validateBlockOverlayDocument } from "./block-overlay.js";
 
-export const NATIVE_INSPECTION_WORKER_PROTOCOL = "av1scope.native-inspection-worker.v2";
+export const NATIVE_INSPECTION_WORKER_PROTOCOL = "ova.native-inspection-worker.v2";
 export const NATIVE_INSPECTION_MAX_INPUT_BYTES = 64 * 1024 * 1024;
 export const NATIVE_INSPECTION_MAX_FRAMES = 250_000;
 export const NATIVE_INSPECTION_MAX_BLOCKS = 1_000_000;
@@ -450,7 +450,7 @@ export function inspectReportFramesInNativeWorker(input, report, {
   const runAttempt = (attempt) => new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawnImpl(executable, [], { stdio: ["pipe", "pipe", "pipe"] });
+      child = spawnImpl(executable, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     } catch (cause) {
       const error = new NativeInspectionWorkerError("native inspection worker could not start", {
         code: "NATIVE_INSPECTION_SPAWN_FAILED",

@@ -19,6 +19,20 @@ import {
   diagnostic,
   finalizeReport,
 } from "./model.js";
+import {
+  analyzeH264AnnexB,
+  analyzeH264ContainerPackets,
+  isH264AnnexB,
+} from "./codecs/h264-parser.js";
+import {
+  analyzeHevcAnnexB,
+  analyzeHevcContainerPackets,
+  isHevcAnnexB,
+} from "./codecs/hevc-parser.js";
+import {
+  analyzeVp9ContainerPackets,
+  analyzeVp9Ivf,
+} from "./codecs/vp9-parser.js";
 
 const IVF_SIGNATURE = "DKIF";
 const IVF_CODEC = "AV01";
@@ -48,6 +62,7 @@ function parseSyntaxPayloads(buffer, obus, diagnostics, frames = [], maxSyntaxNo
   let sequenceContext = null;
   const referenceSlots = Array(8).fill(null);
   const tileContexts = new Map();
+  const framesById = new Map(frames.map((frame) => [frame.frameId, frame]));
   const layerKey = (obu) => `${obu.header.temporalId ?? 0}:${obu.header.spatialId ?? 0}`;
   for (const obu of obus) {
     if (!obu.complete) continue;
@@ -150,7 +165,7 @@ function parseSyntaxPayloads(buffer, obus, diagnostics, frames = [], maxSyntaxNo
         if (tileGroupSummary) obu.tileGroupSummary = tileGroupSummary;
         const isFrameHeader = parsed.summary?.frameTypeName !== undefined;
         if (isFrameHeader) obu.frameHeaderSummary = parsed.summary;
-        const frame = frames.find(({ frameId }) => frameId === obu.frameId);
+        const frame = framesById.get(obu.frameId);
         if (isFrameHeader && frame && !frame.headerSummary) frame.headerSummary = parsed.summary;
         if (isFrameHeader) {
           for (const slot of parsed.summary.invalidatedReferenceSlots ?? []) referenceSlots[slot] = null;
@@ -305,6 +320,9 @@ function analyzeIvf(buffer, sourceName, maxObus, maxSyntaxNodes, maxFrames) {
       syntaxNodes: [],
       diagnostics,
     });
+  }
+  if (codec === "VP90") {
+    return analyzeVp9Ivf(buffer, { sourceName, maxObus, maxSyntaxNodes, maxFrames });
   }
   if (codec !== IVF_CODEC) {
     diagnostics.push(
@@ -465,10 +483,25 @@ export function analyzeIsoBmffPackets(buffer, probe, sourceName = "<memory>", {
   const frames = [];
   const obus = [];
   const stream = probe.streams?.[0] ?? null;
+  if (stream?.codec_name === "h264") {
+    return analyzeH264ContainerPackets(buffer, probe, InputFormat.ISOBMFF, {
+      sourceName, maxObus, maxSyntaxNodes, maxFrames,
+    });
+  }
+  if (stream?.codec_name === "hevc" || stream?.codec_name === "h265") {
+    return analyzeHevcContainerPackets(buffer, probe, InputFormat.ISOBMFF, {
+      sourceName, maxObus, maxSyntaxNodes, maxFrames,
+    });
+  }
+  if (stream?.codec_name === "vp9") {
+    return analyzeVp9ContainerPackets(buffer, probe, InputFormat.ISOBMFF, {
+      sourceName, maxObus, maxSyntaxNodes, maxFrames,
+    });
+  }
   if (!stream) {
     diagnostics.push(diagnostic("ISOBMFF_VIDEO_STREAM_MISSING", Severity.FATAL, "No video stream was found in the ISO BMFF input"));
   } else if (stream.codec_name !== "av1") {
-    diagnostics.push(diagnostic("ISOBMFF_CODEC_NOT_AV1", Severity.FATAL, `Video codec is ${stream.codec_name ?? "unknown"}, expected av1`));
+    diagnostics.push(diagnostic("ISOBMFF_CODEC_NOT_AV1", Severity.FATAL, `Video codec is ${stream.codec_name ?? "unknown"}, supported codecs: av1, h264, hevc, vp9`));
   }
 
   let nextObuId = 0;
@@ -673,6 +706,21 @@ export function analyzeMatroskaPackets(buffer, probe, sourceName = "<memory>", {
   };
   const preflightDiagnostics = [];
   const stream = probe.streams?.[0] ?? null;
+  if (stream?.codec_name === "h264") {
+    return analyzeH264ContainerPackets(buffer, probe, InputFormat.MATROSKA, {
+      sourceName, maxObus, maxSyntaxNodes, maxFrames,
+    });
+  }
+  if (stream?.codec_name === "hevc" || stream?.codec_name === "h265") {
+    return analyzeHevcContainerPackets(buffer, probe, InputFormat.MATROSKA, {
+      sourceName, maxObus, maxSyntaxNodes, maxFrames,
+    });
+  }
+  if (stream?.codec_name === "vp9") {
+    return analyzeVp9ContainerPackets(buffer, probe, InputFormat.MATROSKA, {
+      sourceName, maxObus, maxSyntaxNodes, maxFrames,
+    });
+  }
   const packets = (probe.packets ?? []).filter(
     ({ stream_index: index }) => index === undefined || index === stream?.index,
   );
@@ -731,6 +779,12 @@ export function detectInputFormat(buffer) {
   if (buffer.length >= 4 && buffer.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) {
     return InputFormat.MATROSKA;
   }
+  if (isHevcAnnexB(buffer)) {
+    return InputFormat.HEVC_ANNEXB;
+  }
+  if (isH264AnnexB(buffer)) {
+    return InputFormat.H264_ANNEXB;
+  }
   return InputFormat.LOW_OVERHEAD_OBU;
 }
 
@@ -751,6 +805,8 @@ export function analyzeBuffer(
   const format = detectInputFormat(buffer);
   validateAnalysisBudgets(maxObus, maxSyntaxNodes, maxFrames);
   if (format === InputFormat.IVF) return analyzeIvf(buffer, normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames);
+  if (format === InputFormat.H264_ANNEXB) return analyzeH264AnnexB(buffer, { sourceName: normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames });
+  if (format === InputFormat.HEVC_ANNEXB) return analyzeHevcAnnexB(buffer, { sourceName: normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames });
   if (format === InputFormat.LOW_OVERHEAD_OBU) return analyzeRawObu(buffer, normalizedSourceName, maxObus, maxSyntaxNodes);
   return finalizeReport({
     source: sourceRecord(buffer, normalizedSourceName, format),
@@ -796,8 +852,8 @@ export async function analyzeMediaBuffer(
     : analyzeMatroskaPackets(buffer, metadata, normalizedSourceName, { maxObus, maxSyntaxNodes, maxFrames });
   report.provenance.demux = usesNativeDemux
     ? {
-      implementation: "av1scope-native-demux-worker-v1",
-      adapter: "av1scope-libavformat",
+      implementation: "ova-native-demux-worker-v1",
+      adapter: "ova-libavformat",
       adapterVersion: metadata.nativeAdapterVersion,
       featureFlags: metadata.nativeAdapterFeatureFlags,
       workerSandboxFlags: metadata.nativeWorkerSandboxFlags,
@@ -808,7 +864,7 @@ export async function analyzeMediaBuffer(
 }
 
 export function nativeDemuxResultToProbe(result) {
-  if (!result || result.protocol !== "av1scope.native-demux-worker.v1"
+  if (!result || result.protocol !== "ova.native-demux-worker.v1"
       || !result.stream || !Array.isArray(result.samples)) {
     throw new TypeError("invalid native demux worker result");
   }

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
 
-export const NATIVE_DEMUX_WORKER_PROTOCOL = "av1scope.native-demux-worker.v1";
+export const NATIVE_DEMUX_WORKER_PROTOCOL = "ova.native-demux-worker.v1";
 export const NATIVE_DEMUX_MAX_INPUT_BYTES = 64 * 1024 * 1024;
 export const NATIVE_DEMUX_MAX_RECORDS = 250_000;
 

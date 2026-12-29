@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
 
 use av1_model::{
-    ByteRange, Diagnostic, ObuHeader, ObuRecord, ObuType, SCHEMA_VERSION,
-    Severity, SyntaxStatus,
+    ByteRange, Diagnostic, ObuHeader, ObuRecord, ObuType, SCHEMA_VERSION, Severity, SyntaxStatus,
 };
 use core::fmt;
 
@@ -159,10 +158,7 @@ fn record(
 /// arithmetic cannot be represented. Malformed input is otherwise returned as
 /// incomplete records plus stable diagnostics.
 #[allow(clippy::too_many_lines)]
-pub fn parse_obu_sequence(
-    input: &[u8],
-    options: ParseOptions,
-) -> Result<ObuIndex, ParseError> {
+pub fn parse_obu_sequence(input: &[u8], options: ParseOptions) -> Result<ObuIndex, ParseError> {
     if options.start > options.end || options.end > input.len() {
         return Err(ParseError::InvalidRange);
     }
@@ -343,7 +339,6 @@ pub fn parse_obu_sequence(
         } else if options.allow_unsized_final_obu {
             declared_payload_size = None;
         } else {
-            declared_payload_size = None;
             let header = ObuHeader {
                 forbidden_bit,
                 extension_flag,
@@ -419,8 +414,8 @@ pub fn parse_obu_sequence(
 
         let declared = declared_payload_size.unwrap_or(0);
         let available = (options.end - payload_start) as u64;
-        let actual = usize::try_from(declared.min(available))
-            .map_err(|_| ParseError::OffsetOverflow)?;
+        let actual =
+            usize::try_from(declared.min(available)).map_err(|_| ParseError::OffsetOverflow)?;
         let complete = declared <= available;
         obus.push(record(
             obu_id,
@@ -462,15 +457,12 @@ pub fn parse_obu_sequence(
 
 #[cfg(test)]
 mod tests {
-    use av1_model::{
-        ByteRange, Diagnostic, ObuRecord, ObuType, Severity, SyntaxStatus,
-    };
+    use av1_model::{ByteRange, Diagnostic, ObuRecord, ObuType, Severity, SyntaxStatus};
 
     use super::{ParseOptions, parse_obu_sequence};
 
-    const SHARED_GOLDEN: &str = include_str!(
-        "../../../../test/fixtures/obu-structural-golden-v1.tsv"
-    );
+    const SHARED_GOLDEN: &str =
+        include_str!("../../../../test/fixtures/obu-structural-golden-v1.tsv");
 
     fn decode_hex(input: &str) -> Vec<u8> {
         fn nibble(value: u8) -> u8 {
@@ -570,7 +562,7 @@ mod tests {
     fn golden_two_obu_ranges_match_node_reference_contract() {
         let input = [0x12, 0x00, 0x7e, 0x20, 0x02, 0xaa, 0xbb];
         let parsed = parse_obu_sequence(&input, ParseOptions::for_input(input.len())).unwrap();
-        assert!(parsed.diagnostics.is_empty());
+        assert_eq!(parsed.diagnostics.len(), 0);
         assert_eq!(parsed.obus.len(), 2);
         assert_eq!(parsed.obus[0].obu_type, ObuType::TemporalDelimiter);
         assert_eq!(parsed.obus[0].byte_range, ByteRange::new(0, 2));
@@ -641,7 +633,11 @@ mod tests {
                 "record mismatch: {name}"
             );
             assert_eq!(
-                if diagnostics.is_empty() { "-" } else { &diagnostics },
+                if diagnostics.is_empty() {
+                    "-"
+                } else {
+                    &diagnostics
+                },
                 columns[9],
                 "diagnostic mismatch: {name}"
             );

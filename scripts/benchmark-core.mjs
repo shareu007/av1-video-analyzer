@@ -46,8 +46,8 @@ function measure(run, iterations = 10, beforeEach = null) {
 }
 
 export function runBenchmark({
-  obuCount = Number(process.env.AV1SCOPE_BENCH_OBUS ?? 10_000),
-  blockCount = Number(process.env.AV1SCOPE_BENCH_BLOCKS ?? 100_000),
+  obuCount = Number((process.env.OVA_BENCH_OBUS ?? process.env.AV1SCOPE_BENCH_OBUS) ?? 10_000),
+  blockCount = Number((process.env.OVA_BENCH_BLOCKS ?? process.env.AV1SCOPE_BENCH_BLOCKS) ?? 100_000),
   isolateSamples = false,
 } = {}) {
   const beforeEach = isolateSamples && globalThis.gc ? () => globalThis.gc() : null;
@@ -156,11 +156,11 @@ export function runBenchmark({
 
 export function performanceBudgetFailures(result) {
   const budgets = {
-    "obuIndex.p95Ms": Number(process.env.AV1SCOPE_BUDGET_OBU_P95_MS ?? 80),
-    "blockOverlayValidation.p95Ms": Number(process.env.AV1SCOPE_BUDGET_BLOCK_P95_MS ?? 150),
-    "blockInstanceBuffers.p95Ms": Number(process.env.AV1SCOPE_BUDGET_INSTANCE_P95_MS ?? 30),
-    "motionVectorInstanceBuffers.p95Ms": Number(process.env.AV1SCOPE_BUDGET_MV_INSTANCE_P95_MS ?? 60),
-    "blockStatistics.p95Ms": Number(process.env.AV1SCOPE_BUDGET_BLOCK_STATISTICS_P95_MS ?? 500),
+    "obuIndex.p95Ms": Number((process.env.OVA_BUDGET_OBU_P95_MS ?? process.env.AV1SCOPE_BUDGET_OBU_P95_MS) ?? 80),
+    "blockOverlayValidation.p95Ms": Number((process.env.OVA_BUDGET_BLOCK_P95_MS ?? process.env.AV1SCOPE_BUDGET_BLOCK_P95_MS) ?? 150),
+    "blockInstanceBuffers.p95Ms": Number((process.env.OVA_BUDGET_INSTANCE_P95_MS ?? process.env.AV1SCOPE_BUDGET_INSTANCE_P95_MS) ?? 30),
+    "motionVectorInstanceBuffers.p95Ms": Number((process.env.OVA_BUDGET_MV_INSTANCE_P95_MS ?? process.env.AV1SCOPE_BUDGET_MV_INSTANCE_P95_MS) ?? 60),
+    "blockStatistics.p95Ms": Number((process.env.OVA_BUDGET_BLOCK_STATISTICS_P95_MS ?? process.env.AV1SCOPE_BUDGET_BLOCK_STATISTICS_P95_MS) ?? 500),
   };
   return Object.entries(budgets).flatMap(([path, budget]) => {
     const [section, metric] = path.split(".");

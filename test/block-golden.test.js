@@ -12,7 +12,7 @@ const hex = (value) => value.repeat(64);
 function goldenManifest() {
   return {
     schemaVersion: 1,
-    kind: "av1scope-block-golden-suite",
+    kind: "ova-block-golden-suite",
     buildId: "a".repeat(40),
     coverage: [...REQUIRED_BLOCK_GOLDEN_COVERAGE].reverse(),
     cases: [{

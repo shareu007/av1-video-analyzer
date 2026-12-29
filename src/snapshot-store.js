@@ -71,7 +71,7 @@ export async function cleanupSnapshotStaging(
     if (!entry.isDirectory() || !STAGING_DIRECTORY_PATTERN.test(entry.name)) continue;
     const target = path.join(root, entry.name);
     const metadata = await stat(target);
-    if (now - metadata.mtimeMs < minimumAgeMs) continue;
+    if (minimumAgeMs > 0 && now - metadata.mtimeMs < minimumAgeMs) continue;
     await rm(target, { recursive: true, force: true });
     removed += 1;
   }

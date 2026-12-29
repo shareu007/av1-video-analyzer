@@ -11,7 +11,7 @@ function command(name, args, options = {}) {
 function sanitizerEnvironment() {
   return {
     ...process.env,
-    ASAN_OPTIONS: `detect_leaks=${process.env.AV1SCOPE_NATIVE_LEAKS === "1" ? 1 : 0}:halt_on_error=1`,
+    ASAN_OPTIONS: `detect_leaks=${(process.env.OVA_NATIVE_LEAKS ?? process.env.AV1SCOPE_NATIVE_LEAKS) === "1" ? 1 : 0}:halt_on_error=1`,
     UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1",
   };
 }
@@ -66,11 +66,11 @@ if (compiler === null || pkgConfig.status !== 0 || ffmpeg.status !== 0 || ffprob
   process.exit(0);
 }
 
-const temporary = await mkdtemp(path.join(os.tmpdir(), "av1scope-ffmpeg-adapter-"));
+const temporary = await mkdtemp(path.join(os.tmpdir(), "ova-ffmpeg-adapter-"));
 try {
   const executable = path.join(temporary, "ffmpeg-demux-smoke");
   const pkgFlags = pkgConfig.stdout.trim().split(/\s+/u).filter(Boolean);
-  const sanitizerFlags = process.env.AV1SCOPE_NATIVE_SANITIZERS === "1"
+  const sanitizerFlags = (process.env.OVA_NATIVE_SANITIZERS ?? process.env.AV1SCOPE_NATIVE_SANITIZERS) === "1"
     ? ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
     : [];
   const build = command(compiler, [
@@ -121,7 +121,7 @@ try {
     assert.equal(adapter.status, 0, adapter.stderr);
     const lines = adapter.stdout.trim().split(/\r?\n/u).map((line) => line.split("\t"));
     assert.equal(lines[0][0], "ADAPTER");
-    assert.equal(lines[0][1], "av1scope-libavformat");
+    assert.equal(lines[0][1], "ova-libavformat");
     assert.match(lines[0][2], /^Lavf/u);
     const stream = lines.find(([kind]) => kind === "STREAM");
     const expectedStream = oracle.streams[0];
@@ -177,7 +177,7 @@ try {
     assert.equal(fuzz.status, 0, `${name}\n${fuzz.stderr}`);
   }
   const mode = sanitizerFlags.length
-    ? ` with ASan/UBSan${process.env.AV1SCOPE_NATIVE_LEAKS === "1" ? "/LSan" : ""}`
+    ? ` with ASan/UBSan${(process.env.OVA_NATIVE_LEAKS ?? process.env.AV1SCOPE_NATIVE_LEAKS) === "1" ? "/LSan" : ""}`
     : "";
   process.stdout.write(
     `real libavformat demux adapter matched ffprobe for IVF/MP4/WebM and survived ${fuzzCases.length} malformed cases${mode}\n`,

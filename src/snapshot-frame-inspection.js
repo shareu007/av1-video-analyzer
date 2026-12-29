@@ -175,7 +175,7 @@ export async function planSnapshotFrameInspection(
   }));
   return {
     schemaVersion: 1,
-    kind: "av1scope-snapshot-frame-inspection-plan",
+    kind: "ova-snapshot-frame-inspection-plan",
     snapshotId,
     targetFrameId,
     randomAccessFrameId,

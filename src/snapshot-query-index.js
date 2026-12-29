@@ -6,7 +6,7 @@ import { stringifyCanonical } from "./json.js";
 import { readSnapshotManifest, readSnapshotPage } from "./snapshot-store.js";
 
 export const SNAPSHOT_QUERY_INDEX_SCHEMA_VERSION = 1;
-export const SNAPSHOT_QUERY_INDEX_KIND = "av1scope-snapshot-query-index";
+export const SNAPSHOT_QUERY_INDEX_KIND = "ova-snapshot-query-index";
 
 const SHA256 = /^[0-9a-f]{64}$/u;
 const MAX_EXACT_VALUES = 64;

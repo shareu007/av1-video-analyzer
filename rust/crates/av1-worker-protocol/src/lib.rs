@@ -3,7 +3,7 @@
 use av1_model::ByteRange;
 use core::fmt;
 
-pub const PROTOCOL_NAME: &str = "av1scope.native-demux-worker.v1";
+pub const PROTOCOL_NAME: &str = "ova.native-demux-worker.v1";
 pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_RECORDS: u64 = 250_000;
 const HEADER_BYTES: usize = 16;
@@ -134,30 +134,24 @@ pub fn encode_request(options: RequestOptions) -> Result<[u8; REQUEST_BYTES], Re
     output[24..32].copy_from_slice(&options.maximum_probe_bytes.to_le_bytes());
     output[32..40].copy_from_slice(&options.maximum_sample_bytes.to_le_bytes());
     output[40..48].copy_from_slice(&options.maximum_records.to_le_bytes());
-    output[48..52].copy_from_slice(
-        &options.requested_track_id.unwrap_or(-1).to_le_bytes(),
-    );
+    output[48..52].copy_from_slice(&options.requested_track_id.unwrap_or(-1).to_le_bytes());
     Ok(output)
 }
 
 fn u32_le(bytes: &[u8], offset: usize) -> Result<u32, DecodeError> {
-    let end = offset
-        .checked_add(4)
-        .ok_or(DecodeError::InvalidFraming)?;
-    let value = bytes
-        .get(offset..end)
-        .ok_or(DecodeError::InvalidFraming)?;
-    Ok(u32::from_le_bytes(value.try_into().map_err(|_| DecodeError::InvalidFraming)?))
+    let end = offset.checked_add(4).ok_or(DecodeError::InvalidFraming)?;
+    let value = bytes.get(offset..end).ok_or(DecodeError::InvalidFraming)?;
+    Ok(u32::from_le_bytes(
+        value.try_into().map_err(|_| DecodeError::InvalidFraming)?,
+    ))
 }
 
 fn u64_le(bytes: &[u8], offset: usize) -> Result<u64, DecodeError> {
-    let end = offset
-        .checked_add(8)
-        .ok_or(DecodeError::InvalidFraming)?;
-    let value = bytes
-        .get(offset..end)
-        .ok_or(DecodeError::InvalidFraming)?;
-    Ok(u64::from_le_bytes(value.try_into().map_err(|_| DecodeError::InvalidFraming)?))
+    let end = offset.checked_add(8).ok_or(DecodeError::InvalidFraming)?;
+    let value = bytes.get(offset..end).ok_or(DecodeError::InvalidFraming)?;
+    Ok(u64::from_le_bytes(
+        value.try_into().map_err(|_| DecodeError::InvalidFraming)?,
+    ))
 }
 
 fn known_status(status: u32) -> Result<(), DecodeError> {
@@ -198,10 +192,8 @@ fn values(bytes: &[u8], offset: usize) -> Result<[u64; 8], DecodeError> {
 ///
 /// Rejects framing/version drift, unknown/native statuses, record ordering,
 /// non-canonical signed fields, flags, ranges, budgets and reserved values.
-pub fn decode_response(
-    bytes: &[u8],
-    limits: DecodeLimits,
-) -> Result<DemuxResponse, DecodeError> {
+#[allow(clippy::too_many_lines)]
+pub fn decode_response(bytes: &[u8], limits: DecodeLimits) -> Result<DemuxResponse, DecodeError> {
     if limits.source_bytes > MAX_INPUT_BYTES
         || limits.maximum_sample_bytes == 0
         || limits.maximum_records == 0
@@ -218,8 +210,8 @@ pub fn decode_response(
         return Err(DecodeError::InvalidFraming);
     }
     let record_count = (bytes.len() - HEADER_BYTES) / RECORD_BYTES;
-    let maximum_records = usize::try_from(limits.maximum_records)
-        .map_err(|_| DecodeError::RecordBudget)?;
+    let maximum_records =
+        usize::try_from(limits.maximum_records).map_err(|_| DecodeError::RecordBudget)?;
     let maximum_protocol_records = maximum_records
         .checked_add(2)
         .ok_or(DecodeError::RecordBudget)?;
@@ -235,22 +227,17 @@ pub fn decode_response(
             .and_then(|relative| HEADER_BYTES.checked_add(relative))
             .ok_or(DecodeError::InvalidFraming)?;
         let kind = u32_le(bytes, offset)?;
-        let status_offset = offset
-            .checked_add(4)
-            .ok_or(DecodeError::InvalidFraming)?;
+        let status_offset = offset.checked_add(4).ok_or(DecodeError::InvalidFraming)?;
         let status = u32_le(bytes, status_offset)?;
         known_status(status)?;
         let value = values(bytes, offset)?;
         if kind == 4 {
-            if index + 1 != record_count
-                || status <= 1
-                || value.iter().any(|item| *item != 0)
-            {
+            if index + 1 != record_count || status <= 1 || value.iter().any(|item| *item != 0) {
                 return Err(DecodeError::InvalidErrorRecord);
             }
             return Err(DecodeError::NativeStatus(status));
         }
-        let expected_status = if kind == 3 { 1 } else { 0 };
+        let expected_status = u32::from(kind == 3);
         if status != expected_status {
             return Err(DecodeError::StatusKindMismatch);
         }
@@ -267,8 +254,8 @@ pub fn decode_response(
                 let version = u32::try_from(value[6]).map_err(|_| DecodeError::InvalidStream)?;
                 let flags = u32::try_from(value[7] & u64::from(u32::MAX))
                     .map_err(|_| DecodeError::InvalidStream)?;
-                let worker_sandbox_flags = u32::try_from(value[7] >> 32)
-                    .map_err(|_| DecodeError::InvalidStream)?;
+                let worker_sandbox_flags =
+                    u32::try_from(value[7] >> 32).map_err(|_| DecodeError::InvalidStream)?;
                 if track_id < 0
                     || width == 0
                     || height == 0
@@ -292,8 +279,7 @@ pub fn decode_response(
                         u8::try_from(version >> 16).map_err(|_| DecodeError::InvalidStream)?,
                         u8::try_from((version >> 8) & 0xff)
                             .map_err(|_| DecodeError::InvalidStream)?,
-                        u8::try_from(version & 0xff)
-                            .map_err(|_| DecodeError::InvalidStream)?,
+                        u8::try_from(version & 0xff).map_err(|_| DecodeError::InvalidStream)?,
                     ),
                     adapter_feature_flags: flags,
                     worker_sandbox_flags,
@@ -308,13 +294,15 @@ pub fn decode_response(
                 let track_id = signed32(value[1])?;
                 let flags = u32::try_from(value[2]).map_err(|_| DecodeError::InvalidSample)?;
                 let range = ByteRange::new(value[6], value[7]);
-                let expected_id = u64::try_from(samples.len())
-                    .map_err(|_| DecodeError::InvalidSample)?;
+                let expected_id =
+                    u64::try_from(samples.len()).map_err(|_| DecodeError::InvalidSample)?;
                 if sample_id != expected_id
                     || track_id != selected.track_id
                     || flags & !7 != 0
                     || range.length > limits.maximum_sample_bytes
-                    || range.checked_end().is_none_or(|end| end > limits.source_bytes)
+                    || range
+                        .checked_end()
+                        .is_none_or(|end| end > limits.source_bytes)
                 {
                     return Err(DecodeError::InvalidSample);
                 }
@@ -329,8 +317,8 @@ pub fn decode_response(
                 });
             }
             3 => {
-                let expected_count = u64::try_from(samples.len())
-                    .map_err(|_| DecodeError::InvalidEnd)?;
+                let expected_count =
+                    u64::try_from(samples.len()).map_err(|_| DecodeError::InvalidEnd)?;
                 if stream.is_none()
                     || ended
                     || index + 1 != record_count
@@ -369,13 +357,21 @@ mod tests {
     }
 
     fn encode_hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|value| format!("{value:02x}")).collect()
+        use core::fmt::Write as _;
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for value in bytes {
+            let _ = write!(&mut out, "{value:02x}");
+        }
+        out
     }
 
     #[test]
     fn shared_worker_request_golden() {
         let corpus = include_str!("../../../../test/fixtures/native-demux-request-golden-v1.tsv");
-        for line in corpus.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        for line in corpus
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
             let fields: Vec<_> = line.split('\t').collect();
             let track: i32 = fields[5].parse().unwrap();
             let actual = encode_request(RequestOptions {
@@ -396,7 +392,10 @@ mod tests {
     #[test]
     fn shared_worker_protocol_golden() {
         let corpus = include_str!("../../../../test/fixtures/native-demux-worker-golden-v1.tsv");
-        for line in corpus.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        for line in corpus
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
             let fields: Vec<_> = line.split('\t').collect();
             let response = decode_response(
                 &hex(fields[1]),
@@ -413,8 +412,7 @@ mod tests {
                     } else {
                         format!(
                             "@{}/{}",
-                            value.stream.adapter_feature_flags,
-                            value.stream.worker_sandbox_flags,
+                            value.stream.adapter_feature_flags, value.stream.worker_sandbox_flags,
                         )
                     };
                     format!(
@@ -426,14 +424,24 @@ mod tests {
                         value.stream.time_base_den,
                         value.samples.len(),
                         security,
-                        value.samples.iter().map(|sample| format!(
-                            "{}/{}/{}/{}/{}/{}/{}/{}",
-                            sample.sample_id, sample.track_id, sample.flags, sample.dts,
-                            sample.pts, sample.duration, sample.source_range.start,
-                            sample.source_range.length,
-                        )).collect::<Vec<_>>().join(";")
+                        value
+                            .samples
+                            .iter()
+                            .map(|sample| format!(
+                                "{}/{}/{}/{}/{}/{}/{}/{}",
+                                sample.sample_id,
+                                sample.track_id,
+                                sample.flags,
+                                sample.dts,
+                                sample.pts,
+                                sample.duration,
+                                sample.source_range.start,
+                                sample.source_range.length,
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(";")
                     )
-                },
+                }
                 Err(error) => format!("err:{error:?}"),
             };
             assert_eq!(actual, fields[5], "{}", fields[0]);

@@ -230,14 +230,14 @@ export function blockLayerLegend(layer) {
     { count: null, label: "? = No data" },
   ].map(({ count, label }) => ({ label, color: coefficientActivity({ coeffNonZero: count, width: 10, height: 10 }).cssColor }));
   if (layer === "none") return [{ label: "Original frame · no block overlay", color: null }];
-  if (layer === "partition") return [{ label: "Coding block boundaries", color: "#ebf7ff" }];
+  if (layer === "partition") return [{ label: "Coding block boundaries", color: "#38bdf8" }];
   if (layer === "qindex") return [
     { label: "QIndex 0", color: "rgb(0,204,255)" },
     { label: "QIndex 255", color: "rgb(255,64,0)" },
     { label: "Not available", color: "#8296a8" },
   ];
   if (layer === "quant-delta") return [
-    { label: "Negative delta", color: "#4099ff" }, { label: "0", color: "#ffffff" },
+    { label: "Negative delta", color: "#4099ff" }, { label: "0", color: "#cbd5e1" },
     { label: "Positive delta", color: "#ff4d26" }, { label: "Not available", color: "#8296a8" },
   ];
   return Object.entries(MODE_COLORS).map(([mode, color]) => ({

@@ -60,7 +60,7 @@ async function invokeGuiRoute(server, url, { method = "GET", body = null, header
 }
 
 test("a failed block worker preserves the HTTP analysis report and snapshot", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-block-fallback-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-block-fallback-"));
   try {
     const server = createGuiServer({ snapshotDirectory: root,
       nativeInspectionWorkerExecutable: path.join(root, "missing-inspection-worker") });
@@ -76,11 +76,11 @@ test("a failed block worker preserves the HTTP analysis report and snapshot", as
     assert.equal(report.blockOverlay, undefined);
     assert.ok(report.diagnostics.some(({ code }) => code === "BLOCK_INSPECTION_FAILED"));
     assert.equal(report.summary.warningCount, report.diagnostics.filter(({ severity }) => severity === "warning").length);
-    const id = response.headers["x-av1scope-snapshot-id"];
+    const id = response.headers["x-ova-snapshot-id"];
     assert.match(id, /^[0-9a-f]{64}$/);
     const saved = await readSnapshotPage(root, id, "diagnostics");
     assert.ok(saved.records.some(({ code }) => code === "BLOCK_INSPECTION_FAILED"));
-    assert.equal(response.headers["x-av1scope-block-overlay-id"], undefined);
+    assert.equal(response.headers["x-ova-block-overlay-id"], undefined);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -88,7 +88,7 @@ test("a failed block worker preserves the HTTP analysis report and snapshot", as
 
 test("media/test streams analyze through the GUI route with real block data", async (t) => {
   const files = ["test_256x256_av1.ivf", "testsrc_256x256.ivf"];
-  const pinned = new URL("../build/native-v3.12.1-golden/av1scope_inspection_worker", import.meta.url);
+  const pinned = new URL("../build/native-v3.12.1-golden/ova_inspection_worker", import.meta.url);
   try {
     await access(pinned);
     for (const name of files) await access(new URL(`../media/${name}`, import.meta.url));
@@ -96,7 +96,7 @@ test("media/test streams analyze through the GUI route with real block data", as
     t.skip("local test media and pinned inspection build are not installed");
     return;
   }
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-media-blocks-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-media-blocks-"));
   try {
     const options = await resolveGuiNativeWorkers({ snapshotDirectory: root }, { environment: {} });
     assert.match(options.nativeInspectionWorkerExecutable, /native-v3\.12\.1-golden/);
@@ -181,7 +181,7 @@ test("media/test streams analyze through the GUI route with real block data", as
         assert.ok(labels.length > 0, `${name}: ${layer} should have readable labels at 400%`);
       }
       assert.ok(blocks.every(({ width, height, x, y }) => width > 0 && height > 0 && x >= 0 && y >= 0 && x + width <= 256 && y + height <= 256));
-      const overlayId = response.headers["x-av1scope-block-overlay-id"];
+      const overlayId = response.headers["x-ova-block-overlay-id"];
       assert.match(overlayId, /^[0-9a-f]{64}$/);
       const stored = await invokeGuiRoute(server, `/api/block-overlays/${overlayId}/blocks?offset=0&limit=10`);
       assert.equal(stored.status, 200);
@@ -205,7 +205,7 @@ test("GUI workspace assets include the primary analysis surfaces", async () => {
     readGuiAsset("trace-compare.js"),
     readGuiAsset("keyboard-navigation.js"),
   ]);
-  assert.match(html, /AV1Scope/);
+  assert.match(html, /OpenVideoAnalyzer/);
   assert.match(html, /Bitstream structure/);
   assert.match(html, /Frame timeline/);
   assert.match(html, /Field inspector/);
@@ -306,7 +306,7 @@ test("GUI analysis core returns the same versioned report", async () => {
   assert.equal(report.summary.obuCount, 1);
   assert.equal(report.syntaxNodes.length, 29);
   assert.equal(report.obus[0].syntaxStatus, "complete");
-  assert.equal(report.frameStatistics.schemaVersion, "av1scope.frame-statistics.v1");
+  assert.equal(report.frameStatistics.schemaVersion, "ova.frame-statistics.v1");
   assert.equal(report.frameStatistics.frameCount, 1);
   assert.equal(report.frameStatistics.timingMode, "partially-defaulted");
   assert.ok(Math.abs(report.frameStatistics.durationSeconds - 1 / 30) < 1e-12);
@@ -325,12 +325,12 @@ test("GUI analysis worker returns a serialized versioned report", async () => {
   assert.equal(report.source.name, "worker.ivf");
   assert.equal(report.summary.frameCount, 1);
   assert.equal(report.syntaxNodes.length, 29);
-  assert.equal(report.frameStatistics.schemaVersion, "av1scope.frame-statistics.v1");
+  assert.equal(report.frameStatistics.schemaVersion, "ova.frame-statistics.v1");
   assert.equal(report.frameStatistics.frameCount, 1);
 });
 
 test("GUI analysis worker can atomically persist a pageable snapshot", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-gui-snapshots-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "open-video-analyzer-gui-snapshots-"));
   try {
     const sequenceHeader = makeObu({
       type: 1,
@@ -381,7 +381,7 @@ test("GUI analysis worker can atomically persist a pageable snapshot", async () 
     );
     assert.equal(queryResponse.status, 200);
     const query = JSON.parse(queryResponse.body);
-    assert.equal(query.kind, "av1scope-snapshot-query-page");
+    assert.equal(query.kind, "ova-snapshot-query-page");
     assert.deepEqual(query.records[0].record, { obuId: 0, "type.name": "sequence_header" });
     const invalidQueryResponse = await invokeGuiRoute(
       server, `/api/snapshots/${result.snapshot.snapshotId}/query`, {
@@ -532,7 +532,7 @@ test("GUI analysis worker can atomically persist a pageable snapshot", async () 
 });
 
 test("GUI snapshot API binds standalone Tile Group to Sequence and Frame Header payloads", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-gui-tile-snapshot-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "open-video-analyzer-gui-tile-snapshot-"));
   try {
     const ivf = Buffer.from(
       "REtJRgAAIABBVjAxEAAQAAEAAAABAAAAAQAAAAAAAAAYAAAAAAAAAAAAAAASAAoGGAz/2gCAMgwYAAAAUAAAAKmOWNQ=",
@@ -792,14 +792,14 @@ test("GUI health exposes configured native block inspection", async () => {
   assert.equal(response.status, 200);
   assert.deepEqual(health.blockInspection, {
     enabled: true,
-    implementation: "av1scope-native-inspection-worker-v2",
+    implementation: "ova-native-inspection-worker-v2",
     isolatedProcess: true,
   });
   server.close();
 });
 
 test("GUI exposes persisted Block Overlay manifests and paged records", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-gui-block-overlay-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "open-video-analyzer-gui-block-overlay-"));
   try {
     const report = await analyzeGuiBuffer(Buffer.from(demoSampleBytes()), "demo.ivf");
     const parent = await writeReportSnapshot(report, root);
@@ -835,7 +835,7 @@ test("GUI exposes persisted Block Overlay manifests and paged records", async ()
 });
 
 test("GUI plans and persists a source-bound snapshot frame inspection window", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-gui-frame-inspection-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "open-video-analyzer-gui-frame-inspection-"));
   try {
     const bytes = Buffer.from(demoSampleBytes());
     const analyzed = await analyzeGuiBuffer(bytes, DEMO_SAMPLE_NAME);
@@ -885,7 +885,7 @@ test("GUI plans and persists a source-bound snapshot frame inspection window", a
     const inspected = await invokeGuiRoute(server, endpoint, {
       method: "POST",
       body: payload,
-      headers: { "x-av1scope-source-fingerprint": fingerprint },
+      headers: { "x-ova-source-fingerprint": fingerprint },
     });
     assert.equal(inspected.status, 201);
     const result = JSON.parse(inspected.body);
@@ -899,7 +899,7 @@ test("GUI plans and persists a source-bound snapshot frame inspection window", a
 });
 
 test("GUI streams an uploaded file into a reusable snapshot without retaining upload staging", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-gui-index-route-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "open-video-analyzer-gui-index-route-"));
   const uploadRoot = path.join(root, "uploads");
   await mkdir(uploadRoot);
   try {
@@ -915,7 +915,7 @@ test("GUI streams an uploaded file into a reusable snapshot without retaining up
     );
     assert.equal(first.status, 201);
     const created = JSON.parse(first.body);
-    assert.equal(created.kind, "av1scope-streaming-index");
+    assert.equal(created.kind, "ova-streaming-index");
     assert.equal(created.created, true);
     assert.equal(created.source.name, DEMO_SAMPLE_NAME);
     assert.equal(created.summary.frameCount, 1);
@@ -940,7 +940,7 @@ test("GUI streams an uploaded file into a reusable snapshot without retaining up
 });
 
 test("GUI streaming index cancellation releases capacity and removes upload staging", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-gui-index-cancel-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "open-video-analyzer-gui-index-cancel-"));
   const uploadRoot = path.join(root, "uploads");
   await mkdir(uploadRoot);
   let indexingStarted;
@@ -1008,7 +1008,7 @@ test("GUI streaming index requires a store and enforces its upload limit", async
   assert.equal(JSON.parse(disabledResponse.body).code, "SNAPSHOT_STORE_DISABLED");
   disabled.close();
 
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-gui-index-limit-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "open-video-analyzer-gui-index-limit-"));
   try {
     const limited = createGuiServer({ snapshotDirectory: root, streamUploadLimitBytes: 8 });
     const response = await invokeGuiRoute(limited, "/api/index?name=sample.ivf", {

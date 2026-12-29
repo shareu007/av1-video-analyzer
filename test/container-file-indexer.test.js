@@ -26,7 +26,7 @@ function structuralObu(record) {
 }
 
 async function commit(input, filename, format, probe) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-container-index-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-container-index-"));
   const inputPath = path.join(directory, filename);
   const snapshotRoot = path.join(directory, "snapshots");
   await writeFile(inputPath, input);

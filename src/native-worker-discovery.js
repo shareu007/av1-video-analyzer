@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { verifyFfmpegBundle } from "./ffmpeg-bundle-verifier.js";
+import { readEnv } from "./env.js";
 
 const MODULE_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_PROJECT_DIRECTORY = path.resolve(MODULE_DIRECTORY, "..");
@@ -14,12 +15,14 @@ const DEFAULT_FFMPEG_SMOKE_FIXTURE = path.join(
 
 const WORKERS = Object.freeze({
   demux: {
-    basename: "av1scope_ffmpeg_demux_worker",
-    environmentVariable: "AV1SCOPE_NATIVE_DEMUX_WORKER",
+    basename: "ova_ffmpeg_demux_worker",
+    environmentVariable: "OVA_NATIVE_DEMUX_WORKER",
+    legacyEnvironmentVariable: "AV1SCOPE_NATIVE_DEMUX_WORKER",
   },
   inspection: {
-    basename: "av1scope_inspection_worker",
-    environmentVariable: "AV1SCOPE_NATIVE_INSPECTION_WORKER",
+    basename: "ova_inspection_worker",
+    environmentVariable: "OVA_NATIVE_INSPECTION_WORKER",
+    legacyEnvironmentVariable: "AV1SCOPE_NATIVE_INSPECTION_WORKER",
   },
 });
 
@@ -44,7 +47,7 @@ export function defaultNativeWorkerCandidates(
     ] : []),
     path.join(projectDirectory, "build", "native", filename),
     path.join(projectDirectory, "build", "native", "Release", filename),
-    path.join(projectDirectory, "libexec", "av1scope", filename),
+    path.join(projectDirectory, "libexec", "ova", filename),
     path.join(projectDirectory, "native", "bin", filename),
   ];
 }
@@ -58,7 +61,7 @@ export function defaultFfmpegBundleManifestCandidates({
       "build", "ffmpeg-v7.1.5-release", "ffmpeg-build-manifest.json",
     ),
     path.join(projectDirectory, "ffmpeg", "ffmpeg-build-manifest.json"),
-    path.join(projectDirectory, "libexec", "av1scope", "ffmpeg-build-manifest.json"),
+    path.join(projectDirectory, "libexec", "ova", "ffmpeg-build-manifest.json"),
   ];
 }
 
@@ -104,10 +107,12 @@ export async function discoverFfmpegBundle({
       path: null, source: "disabled", configured: false, available: false,
       searched: [], verification: null, artifacts: null, error: null,
     };
-  } else if (typeof environment?.AV1SCOPE_FFMPEG_BUILD_MANIFEST === "string"
-      && environment.AV1SCOPE_FFMPEG_BUILD_MANIFEST.length > 0) {
-    source = "environment";
-    manifestPath = path.resolve(environment.AV1SCOPE_FFMPEG_BUILD_MANIFEST);
+  } else {
+    const envManifest = readEnv("OVA_FFMPEG_BUILD_MANIFEST", "AV1SCOPE_FFMPEG_BUILD_MANIFEST", environment);
+    if (envManifest) {
+      source = "environment";
+      manifestPath = path.resolve(envManifest);
+    }
   }
   const searched = candidatePaths.map((candidate) => path.resolve(candidate));
   if (manifestPath === null) {
@@ -164,7 +169,7 @@ export async function discoverNativeWorker(kind, {
   candidatePaths = defaultNativeWorkerCandidates(kind),
   platform = process.platform,
 } = {}) {
-  const { environmentVariable } = workerDefinition(kind);
+  const { environmentVariable, legacyEnvironmentVariable } = workerDefinition(kind);
   if (explicitPath !== null) {
     const resolved = path.resolve(explicitPath);
     return {
@@ -178,8 +183,8 @@ export async function discoverNativeWorker(kind, {
       available: false, searched: [],
     };
   }
-  const environmentPath = environment?.[environmentVariable];
-  if (typeof environmentPath === "string" && environmentPath.length > 0) {
+  const environmentPath = readEnv(environmentVariable, legacyEnvironmentVariable, environment);
+  if (environmentPath) {
     const resolved = path.resolve(environmentPath);
     return {
       kind, path: resolved, source: "environment", configured: true,

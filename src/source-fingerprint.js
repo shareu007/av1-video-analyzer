@@ -17,7 +17,7 @@ export async function computeSourceFingerprint(inputPath) {
     if (firstLength > 0) await handle.read(first, 0, firstLength, 0);
     if (lastLength > 0) await handle.read(last, 0, lastLength, lastStart);
     const digest = createHash("sha256")
-      .update(`av1scope-source-v1\0${size}\0`)
+      .update(`ova-source-v1\0${size}\0`)
       .update(first)
       .update(last)
       .digest("hex");

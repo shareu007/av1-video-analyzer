@@ -1,4 +1,4 @@
-# AV1Scope M0 JSON Contract v1
+# OpenVideoAnalyzer M0 JSON Contract v1
 
 ## Compatibility rules
 

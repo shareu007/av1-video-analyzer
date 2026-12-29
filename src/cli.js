@@ -39,20 +39,20 @@ import {
 } from "./batch-analyzer.js";
 import { rehearseSnapshotCacheRecovery } from "./cache-recovery-rehearsal.js";
 
-const HELP = `AV1Scope M0 structural analyzer
+const HELP = `OpenVideoAnalyzer M0 structural analyzer
 
 Usage:
-  av1scope analyze <input> [options]
-  av1scope batch <directory> [options]
-  av1scope index <input> --snapshot-dir <path> [options]
-  av1scope replay-derived <derived-syntax-id> --snapshot-dir <path> [options]
-  av1scope merge-derived <parent-id> <derived-id>... --snapshot-dir <path> [options]
-  av1scope replay-overlay <overlay-id> --snapshot-dir <path> [options]
-  av1scope rebuild-derived-index <parent-id> --snapshot-dir <path> [options]
-  av1scope rehearse-recovery <parent-id> --snapshot-dir <path> [options]
-  av1scope query <snapshot-id> --snapshot-dir <path> --collection <name> [options]
-  av1scope gc-cache --snapshot-dir <path> [options]
-  av1scope compare <reference> <candidate> [options]
+  ova analyze <input> [options]
+  ova batch <directory> [options]
+  ova index <input> --snapshot-dir <path> [options]
+  ova replay-derived <derived-syntax-id> --snapshot-dir <path> [options]
+  ova merge-derived <parent-id> <derived-id>... --snapshot-dir <path> [options]
+  ova replay-overlay <overlay-id> --snapshot-dir <path> [options]
+  ova rebuild-derived-index <parent-id> --snapshot-dir <path> [options]
+  ova rehearse-recovery <parent-id> --snapshot-dir <path> [options]
+  ova query <snapshot-id> --snapshot-dir <path> --collection <name> [options]
+  ova gc-cache --snapshot-dir <path> [options]
+  ova compare <reference> <candidate> [options]
 
 Options:
   --output <path>  Write JSON through a same-directory temporary file
@@ -502,7 +502,7 @@ export async function runCli(
     );
     const result = {
       schemaVersion: 1,
-      kind: "av1scope-streaming-index",
+      kind: "ova-streaming-index",
       snapshotId: snapshot.snapshotId,
       directory: snapshot.directory,
       created: snapshot.created,
@@ -635,11 +635,11 @@ export async function runCli(
     const finitePsnr = frames.map(({ psnr }) => psnr).filter((value) => value !== null);
     const report = {
       schemaVersion: 1,
-      kind: "av1scope-frame-comparison",
+      kind: "ova-frame-comparison",
       reference: referenceReport.source,
       candidate: candidateReport.source,
       metricProvenance: {
-        implementation: "av1scope-node-reference",
+        implementation: "ova-node-reference",
         pixelFormat: "8-bit grayscale via FFmpeg",
         ssim: "whole-frame global SSIM",
       },
@@ -691,7 +691,7 @@ export async function main(argv = process.argv.slice(2)) {
   try {
     process.exitCode = await runCli(argv);
   } catch (error) {
-    process.stderr.write(`av1scope: ${error.message}\n`);
+    process.stderr.write(`ova: ${error.message}\n`);
     process.exitCode = 1;
   }
 }

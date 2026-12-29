@@ -1,8 +1,8 @@
-# AV1Scope 开发 Workflow
+# OpenVideoAnalyzer 开发 Workflow
 
 > 文档状态：Proposed
-> 适用范围：AV1Scope Core、Parser、Runtime、UI、QA、Release
-> 基线设计：`AV1Scope_System_Design.docx`
+> 适用范围：OpenVideoAnalyzer Core、Parser、Runtime、UI、QA、Release
+> 基线设计：`OpenVideoAnalyzer_System_Design.docx`
 > 最后更新：2026-08-12
 
 ## 1. 目的

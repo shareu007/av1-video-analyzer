@@ -8,7 +8,7 @@ import { inspectGuiPreflight } from "../src/gui-preflight.js";
 import { analyzeGuiJsonInWorker } from "../src/gui-server.js";
 import { readSnapshotManifest, readSnapshotPage } from "../src/snapshot-store.js";
 
-const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-gui-smoke-"));
+const root = await mkdtemp(path.join(os.tmpdir(), "open-video-analyzer-gui-smoke-"));
 try {
   const preflight = await inspectGuiPreflight({ snapshotDirectory: root });
   assert.equal(preflight.ok, true);

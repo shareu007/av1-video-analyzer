@@ -10,7 +10,7 @@ import { readReportSnapshot, writeReportSnapshotStream } from "../src/snapshot-s
 import { makeIvf, makeObu } from "./fixtures.js";
 
 test("IVF file indexer streams frame and OBU ranges with eager-path parity", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-ivf-index-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-ivf-index-"));
   try {
     const inputPath = path.join(directory, "sample.ivf");
     const snapshotRoot = path.join(directory, "snapshots");
@@ -51,7 +51,7 @@ test("IVF file indexer streams frame and OBU ranges with eager-path parity", asy
 });
 
 test("IVF file indexer bounds frame records and reports incomplete snapshot", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-ivf-index-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-ivf-index-"));
   try {
     const inputPath = path.join(directory, "bounded.ivf");
     const snapshotRoot = path.join(directory, "snapshots");

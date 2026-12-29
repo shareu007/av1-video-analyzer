@@ -13,7 +13,7 @@ import {
 import { makeObu } from "./fixtures.js";
 
 test("raw file indexer streams OBU records directly into snapshot chunks", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-raw-index-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-raw-index-"));
   try {
     const inputPath = path.join(directory, "dense.obu");
     const snapshotRoot = path.join(directory, "snapshots");
@@ -44,7 +44,7 @@ test("raw file indexer streams OBU records directly into snapshot chunks", async
 });
 
 test("raw file indexer preserves truncated payload diagnostics", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-raw-index-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-raw-index-"));
   try {
     const inputPath = path.join(directory, "broken.obu");
     const snapshotRoot = path.join(directory, "snapshots");
@@ -64,7 +64,7 @@ test("raw file indexer preserves truncated payload diagnostics", async () => {
 });
 
 test("raw file streaming index propagates cancellation and removes snapshot staging", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-raw-index-cancel-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-raw-index-cancel-"));
   try {
     const inputPath = path.join(directory, "cancel.obu");
     const snapshotRoot = path.join(directory, "snapshots");
@@ -86,7 +86,7 @@ test("raw file streaming index propagates cancellation and removes snapshot stag
 });
 
 test("raw file indexer refuses container input until a streaming demuxer is available", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-raw-index-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-raw-index-"));
   try {
     const inputPath = path.join(directory, "sample.ivf");
     await writeFile(inputPath, Buffer.from("DKIF"));
@@ -97,7 +97,7 @@ test("raw file indexer refuses container input until a streaming demuxer is avai
 });
 
 test("raw file indexer bounds records and preserves malformed header diagnostics", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "av1scope-raw-index-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "ova-raw-index-"));
   try {
     const snapshotRoot = path.join(directory, "snapshots");
     const densePath = path.join(directory, "bounded.obu");

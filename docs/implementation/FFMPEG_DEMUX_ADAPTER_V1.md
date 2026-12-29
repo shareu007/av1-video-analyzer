@@ -4,7 +4,7 @@
 
 ## 实现边界
 
-`native/ffmpeg_demux_adapter.c` 实现 `av1scope_demux_*_v1`：
+`native/ffmpeg_demux_adapter.c` 实现 `ova_demux_*_v1`：
 
 - 只接受 caller-owned `read_at` 和 source byte length；传给 `avformat_open_input` 的 URL 为 `NULL`，不开放文件路径、协议或网络；
 - `AVFormatContext`、`AVIOContext`、`AVPacket` 和 FFmpeg allocator 均留在 adapter 内；ABI 只返回复制的 stream/sample scalar；
@@ -12,7 +12,7 @@
 - open/find-stream/next-packet 都接受 cancel/deadline；probe 累计读取、单 sample bytes、source size、track selector 和 flags 都有显式上限或校验；
 - 所有失败返回稳定 v1 status 和不含路径/payload 的静态短诊断；close 接受 `NULL`。
 
-`native/CMakeLists.txt` 生成隐藏符号的 `libav1scope_ffmpeg_demux` shared library，只导出带 `AV1SCOPE_API` 的版本化符号。构建示例：
+`native/CMakeLists.txt` 生成隐藏符号的 `libova_ffmpeg_demux` shared library，只导出带 `OVA_API` 的版本化符号。构建示例：
 
 ```bash
 cmake -S native -B build/native -DCMAKE_BUILD_TYPE=Release

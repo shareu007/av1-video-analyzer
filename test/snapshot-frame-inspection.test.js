@@ -36,7 +36,7 @@ function report() {
 }
 
 test("snapshot frame inspection plans a bounded random-access window", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-frame-plan-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-frame-plan-"));
   try {
     const parent = await writeReportSnapshot(report(), root);
     const plan = await planSnapshotFrameInspection(root, parent.snapshotId, 3);
@@ -54,7 +54,7 @@ test("snapshot frame inspection plans a bounded random-access window", async () 
 });
 
 test("snapshot frame inspection remaps local decoder IDs and persists only selected parent pages", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "av1scope-frame-inspect-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "ova-frame-inspect-"));
   try {
     const configured = report();
     configured.frames[0].obuIds = [0];

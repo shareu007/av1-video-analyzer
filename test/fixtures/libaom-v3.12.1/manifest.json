@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "kind": "av1scope-block-golden-suite",
+  "kind": "ova-block-golden-suite",
   "buildId": "90b02b10cd719bc17f9013d8fc6a3195c7865c30",
   "coverage": [
     "compoundReference",

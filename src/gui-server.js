@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import os from "node:os";
@@ -417,7 +417,7 @@ export async function indexGuiFileToSnapshot(
   );
   return {
     schemaVersion: 1,
-    kind: "av1scope-streaming-index",
+    kind: "ova-streaming-index",
     snapshotId: snapshot.snapshotId,
     created: snapshot.created,
     source: snapshot.manifest.header.source,
@@ -439,7 +439,7 @@ async function stageGuiUpload(request, {
     error.code = "INDEX_UPLOAD_TOO_LARGE";
     throw error;
   }
-  const directory = await mkdtemp(path.join(temporaryDirectory, "av1scope-gui-upload-"));
+  const directory = await mkdtemp(path.join(temporaryDirectory, "open-video-analyzer-gui-upload-"));
   const inputPath = path.join(directory, "input.media");
   let received = 0;
   const limiter = new Transform({
@@ -602,20 +602,76 @@ export function analyzeGuiJsonInWorker(
   });
 }
 
-export function decodeFramePreview(
+const PIPE_CLOSE_ERROR_CODES = new Set([
+  "EPIPE", "EOF", "ECONNRESET", "ERR_STREAM_DESTROYED", "ERR_STREAM_WRITE_AFTER_END",
+]);
+
+function isIsoBmffBuffer(input) {
+  if (input.length < 12) return false;
+  const boxType = input.toString("ascii", 4, 8);
+  return ["ftyp", "moov", "mdat", "free", "wide", "skip", "styp"].includes(boxType);
+}
+
+async function withMediaInput(input, temporaryDirectory, runner) {
+  if (!isIsoBmffBuffer(input)) {
+    return runner("pipe:0", true);
+  }
+  const tempDir = await mkdtemp(path.join(temporaryDirectory, "ova-media-"));
+  const tempPath = path.join(tempDir, "input.mp4");
+  try {
+    await writeFile(tempPath, input);
+    return await runner(tempPath, false);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function wrapMediaToolError(error, fallbackMessage) {
+  if (error?.statusCode) return error;
+  const wrapped = new Error(
+    error?.code === "ENOENT"
+      ? "FFmpeg executable was not found"
+      : (typeof error?.message === "string" && error.message.trim().length > 0
+        ? error.message.trim().replace(/\s+/g, " ").slice(0, 400)
+        : fallbackMessage),
+  );
+  if (error?.code === "ENOENT") {
+    wrapped.statusCode = 503;
+    wrapped.code = "FFMPEG_NOT_FOUND";
+  } else if (/timed out/i.test(wrapped.message)) {
+    wrapped.statusCode = 504;
+    wrapped.code = "FFMPEG_TIMEOUT";
+  } else {
+    wrapped.statusCode = 422;
+    wrapped.code = "FFMPEG_DECODE_FAILED";
+  }
+  return wrapped;
+}
+
+export async function decodeFramePreview(
   input,
   frameIndex,
-  { ffmpegPath = "ffmpeg", timeoutMs = 5000, signal = null } = {},
+  { ffmpegPath = "ffmpeg", timeoutMs = 15000, signal = null, temporaryDirectory = os.tmpdir(), overlay = null } = {},
 ) {
   if (!Buffer.isBuffer(input)) throw new TypeError("decodeFramePreview expects a Buffer");
   if (!Number.isInteger(frameIndex) || frameIndex < 0) throw new RangeError("frame index must be non-negative");
-  return new Promise((resolve, reject) => {
+  if (signal?.aborted) throw new Error("FFmpeg preview cancelled");
+  const showMv = overlay === "mv";
+  return withMediaInput(input, temporaryDirectory, (inputSpec, usePipe) => new Promise((resolve, reject) => {
+    const vf = showMv
+      ? `select=eq(n\\,${frameIndex}),codecview=mv=pf+bf+bb`
+      : `select=eq(n\\,${frameIndex})`;
     const args = [
-      "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
-      "-vf", `select=eq(n\\,${frameIndex})`, "-vsync", "0", "-frames:v", "1",
+      "-hide_banner", "-loglevel", "error",
+      ...(showMv ? ["-flags2", "+export_mvs"] : []),
+      "-i", inputSpec,
+      "-vf", vf, "-fps_mode", "passthrough", "-frames:v", "1",
       "-f", "image2pipe", "-vcodec", "png", "pipe:1",
     ];
-    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(ffmpegPath, args, {
+      stdio: [usePipe ? "pipe" : "ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
     const output = [];
     const errors = [];
     let errorSize = 0;
@@ -625,6 +681,7 @@ export function decodeFramePreview(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
       if (error) reject(error); else resolve(value);
     };
     const timer = setTimeout(() => {
@@ -662,27 +719,33 @@ export function decodeFramePreview(
         finish(null, Buffer.concat(output, outputSize));
       }
     });
-    child.stdin.on("error", (error) => {
-      if (error.code !== "EPIPE") finish(error);
-    });
-    child.stdin.end(input);
-  });
+    if (usePipe) {
+      child.stdin.on("error", (error) => {
+        if (!PIPE_CLOSE_ERROR_CODES.has(error.code)) finish(error);
+      });
+      child.stdin.end(input);
+    }
+  }));
 }
 
-export function analyzeFrameLuma(
+export async function analyzeFrameLuma(
   input,
   frameIndex,
-  { ffmpegPath = "ffmpeg", timeoutMs = 5000, signal = null } = {},
+  { ffmpegPath = "ffmpeg", timeoutMs = 15000, signal = null, temporaryDirectory = os.tmpdir() } = {},
 ) {
   if (!Buffer.isBuffer(input)) throw new TypeError("analyzeFrameLuma expects a Buffer");
   if (!Number.isInteger(frameIndex) || frameIndex < 0) throw new RangeError("frame index must be non-negative");
-  return new Promise((resolve, reject) => {
+  if (signal?.aborted) throw new Error("FFmpeg luma analysis cancelled");
+  return withMediaInput(input, temporaryDirectory, (inputSpec, usePipe) => new Promise((resolve, reject) => {
     const args = [
-      "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
-      "-vf", `select=eq(n\\,${frameIndex}),format=gray`, "-vsync", "0", "-frames:v", "1",
+      "-hide_banner", "-loglevel", "error", "-i", inputSpec,
+      "-vf", `select=eq(n\\,${frameIndex}),format=gray`, "-fps_mode", "passthrough", "-frames:v", "1",
       "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
     ];
-    const child = spawn(ffmpegPath, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(ffmpegPath, args, {
+      stdio: [usePipe ? "pipe" : "ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
     const histogram = Array(256).fill(0);
     let sampleCount = 0;
     let sum = 0;
@@ -694,6 +757,7 @@ export function analyzeFrameLuma(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
       if (error) reject(error); else resolve(value);
     };
     const timer = setTimeout(() => {
@@ -744,14 +808,129 @@ export function analyzeFrameLuma(
         });
       }
     });
-    child.stdin.on("error", (error) => {
-      if (error.code !== "EPIPE") finish(error);
-    });
-    child.stdin.end(input);
-  });
+    if (usePipe) {
+      child.stdin.on("error", (error) => {
+        if (!PIPE_CLOSE_ERROR_CODES.has(error.code)) finish(error);
+      });
+      child.stdin.end(input);
+    }
+  }));
 }
 
-async function serveStatic(requestPath, response, publicDirectory) {
+const MAX_THUMBNAIL_COUNT = 80;
+const MAX_THUMBNAIL_STREAM_BYTES = 8 * 1024 * 1024;
+
+function splitMjpegFrames(buffer) {
+  const frames = [];
+  let offset = 0;
+  while (offset < buffer.length - 1) {
+    if (buffer[offset] === 0xff && buffer[offset + 1] === 0xd8) {
+      let end = offset + 2;
+      while (end < buffer.length - 1) {
+        if (buffer[end] === 0xff && buffer[end + 1] === 0xd9) {
+          frames.push(buffer.subarray(offset, end + 2));
+          offset = end + 2;
+          break;
+        }
+        end += 1;
+      }
+      if (end >= buffer.length - 1) break;
+    } else {
+      offset += 1;
+    }
+  }
+  return frames;
+}
+
+export async function decodeFrameThumbnails(
+  input,
+  {
+    count = 60,
+    width = 144,
+    ffmpegPath = "ffmpeg",
+    timeoutMs = 15000,
+    signal = null,
+    temporaryDirectory = os.tmpdir(),
+  } = {},
+) {
+  if (!Buffer.isBuffer(input)) throw new TypeError("decodeFrameThumbnails expects a Buffer");
+  const boundedCount = Math.max(1, Math.min(MAX_THUMBNAIL_COUNT, Math.trunc(Number(count) || 1)));
+  const boundedWidth = Math.max(48, Math.min(240, Math.trunc(Number(width) || 144)));
+  if (signal?.aborted) throw new Error("FFmpeg thumbnails cancelled");
+  return withMediaInput(input, temporaryDirectory, (inputSpec, usePipe) => new Promise((resolve, reject) => {
+    const args = [
+      "-hide_banner", "-loglevel", "error", "-i", inputSpec,
+      "-vf", `scale=${boundedWidth}:-2:flags=fast_bilinear`,
+      "-fps_mode", "passthrough",
+      "-frames:v", String(boundedCount),
+      "-q:v", "6",
+      "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+    ];
+    const child = spawn(ffmpegPath, args, {
+      stdio: [usePipe ? "pipe" : "ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const chunks = [];
+    const errors = [];
+    let totalBytes = 0;
+    let errorSize = 0;
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      if (error) reject(error); else resolve(value);
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(new Error(`FFmpeg thumbnails timed out after ${timeoutMs} ms`));
+    }, timeoutMs);
+    const abort = () => {
+      child.kill("SIGKILL");
+      finish(new Error("FFmpeg thumbnails cancelled"));
+    };
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
+    child.stdout.on("data", (chunk) => {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_THUMBNAIL_STREAM_BYTES) {
+        child.kill("SIGKILL");
+        finish(new Error("decoded thumbnails exceed the output limit"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      if (errorSize >= MAX_PROCESS_ERROR_BYTES) return;
+      const bounded = chunk.subarray(0, MAX_PROCESS_ERROR_BYTES - errorSize);
+      errors.push(bounded);
+      errorSize += bounded.length;
+    });
+    child.on("error", (error) => finish(error));
+    child.on("close", (code) => {
+      if (code !== 0 && totalBytes === 0) {
+        finish(new Error(Buffer.concat(errors).toString("utf8").trim() || `FFmpeg exited with code ${code}`));
+        return;
+      }
+      const frames = splitMjpegFrames(Buffer.concat(chunks, totalBytes));
+      finish(null, {
+        thumbnails: frames.map((jpeg, index) => ({
+          index,
+          dataUrl: `data:image/jpeg;base64,${jpeg.toString("base64")}`,
+        })),
+      });
+    });
+    if (usePipe) {
+      child.stdin.on("error", (error) => {
+        if (!PIPE_CLOSE_ERROR_CODES.has(error.code)) finish(error);
+      });
+      child.stdin.end(input);
+    }
+  }));
+}
+
+async function serveStatic(requestPath, response, publicDirectory, method = "GET") {
   const routePath = requestPath === "/" ? "/index.html" : requestPath;
   let decoded;
   try {
@@ -790,7 +969,31 @@ async function serveStatic(requestPath, response, publicDirectory) {
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY",
   });
-  createReadStream(target).pipe(response);
+  if (method === "HEAD") {
+    response.end();
+    return;
+  }
+  const stream = createReadStream(target);
+  stream.on("error", () => {
+    if (!response.destroyed) response.destroy();
+  });
+  stream.pipe(response);
+}
+
+async function withClientAbort(request, response, work) {
+  const controller = new AbortController();
+  const abort = () => controller.abort("client-disconnected");
+  const close = () => {
+    if (!response.writableEnded) abort();
+  };
+  request.once("aborted", abort);
+  response.once?.("close", close);
+  try {
+    return await work(controller);
+  } finally {
+    request.removeListener("aborted", abort);
+    response.removeListener?.("close", close);
+  }
 }
 
 export function createGuiServer({
@@ -824,6 +1027,10 @@ export function createGuiServer({
     code: "INDEX_CAPACITY_EXHAUSTED",
     message: "streaming index capacity is exhausted",
   });
+  const mediaGate = createConcurrencyGate(4, {
+    code: "MEDIA_CAPACITY_EXHAUSTED",
+    message: "media decoding capacity is exhausted",
+  });
   const snapshotRoot = snapshotDirectory === null ? null : path.resolve(snapshotDirectory);
   const nativeDemuxWorker = nativeDemuxWorkerExecutable === null
     ? null
@@ -837,7 +1044,7 @@ export function createGuiServer({
       if (request.method === "GET" && url.pathname === "/api/health") {
         sendJson(response, 200, {
           status: "ok",
-          service: "av1scope-gui",
+          service: "open-video-analyzer-gui",
           uploadLimitBytes: MAX_UPLOAD_BYTES,
           analysisTimeoutMs: GUI_ANALYSIS_TIMEOUT_MS,
           analysisWorkers: {
@@ -856,10 +1063,10 @@ export function createGuiServer({
           },
           containerDemux: nativeDemuxWorker === null
             ? { implementation: "ffprobe-reference", isolatedProcess: true }
-            : { implementation: "av1scope-native-worker-v1", isolatedProcess: true },
+            : { implementation: "ova-native-worker-v1", isolatedProcess: true },
           blockInspection: nativeInspectionWorker === null
             ? { enabled: false }
-            : { enabled: true, implementation: "av1scope-native-inspection-worker-v2", isolatedProcess: true },
+            : { enabled: true, implementation: "ova-native-inspection-worker-v2", isolatedProcess: true },
           snapshotStore: {
             enabled: snapshotRoot !== null,
             cacheGcMinimumAgeMs: DEFAULT_CACHE_GC_MINIMUM_AGE_MS,
@@ -1000,16 +1207,17 @@ export function createGuiServer({
           return;
         }
         try {
-          const controller = new AbortController();
-          request.once("aborted", () => controller.abort("cancelled"));
-          const timeout = setTimeout(() => controller.abort("timeout"), SNAPSHOT_QUERY_TIMEOUT_MS);
-          try {
-            sendJson(response, 200, await querySnapshot(
-              snapshotRoot, snapshotQueryMatch[1], input, { signal: controller.signal },
-            ));
-          } finally {
-            clearTimeout(timeout);
-          }
+          const queryResult = await withClientAbort(request, response, async (controller) => {
+            const timeout = setTimeout(() => controller.abort("timeout"), SNAPSHOT_QUERY_TIMEOUT_MS);
+            try {
+              return await querySnapshot(
+                snapshotRoot, snapshotQueryMatch[1], input, { signal: controller.signal },
+              );
+            } finally {
+              clearTimeout(timeout);
+            }
+          });
+          sendJson(response, 200, queryResult);
         } catch (error) {
           if (error.code === "ENOENT") {
             sendJson(response, 404, {
@@ -1310,10 +1518,23 @@ export function createGuiServer({
           });
           return;
         }
-        const overlays = await listBlockOverlaySnapshots(snapshotRoot, blockOverlayListMatch[1]);
+        let overlays;
+        try {
+          overlays = await listBlockOverlaySnapshots(snapshotRoot, blockOverlayListMatch[1]);
+        } catch (error) {
+          if (error.code === "ENOENT") {
+            sendJson(response, 404, { error: "snapshot not found", code: "SNAPSHOT_NOT_FOUND" });
+            return;
+          }
+          if (error instanceof RangeError || error instanceof TypeError) {
+            sendJson(response, 400, { error: error.message, code: "SNAPSHOT_REQUEST_INVALID" });
+            return;
+          }
+          throw error;
+        }
         sendJson(response, 200, {
           schemaVersion: 1,
-          kind: "av1scope-block-overlay-list",
+          kind: "ova-block-overlay-list",
           parentSnapshotId: blockOverlayListMatch[1],
           overlays: overlays.map((manifest) => ({
             blockOverlaySnapshotId: manifest.blockOverlaySnapshotId,
@@ -1344,16 +1565,30 @@ export function createGuiServer({
         }
         const snapshotId = snapshotFrameInspectionMatch[1];
         const targetFrameId = Number(snapshotFrameInspectionMatch[2]);
-        const plan = await planSnapshotFrameInspection(
-          snapshotRoot, snapshotId, targetFrameId,
-        );
+        let plan;
+        try {
+          plan = await planSnapshotFrameInspection(
+            snapshotRoot, snapshotId, targetFrameId,
+          );
+        } catch (error) {
+          if (error.code === "ENOENT") {
+            sendJson(response, 404, { error: "snapshot not found", code: "SNAPSHOT_NOT_FOUND" });
+            return;
+          }
+          if (error instanceof RangeError || error instanceof TypeError) {
+            sendJson(response, 400, { error: error.message, code: "SNAPSHOT_INSPECTION_INVALID" });
+            return;
+          }
+          throw error;
+        }
         if (request.method === "GET") {
           sendJson(response, 200, plan);
           return;
         }
         const expectedFingerprint = plan.sourceFingerprint?.digest ?? null;
-        if (expectedFingerprint !== null
-            && request.headers["x-av1scope-source-fingerprint"] !== expectedFingerprint) {
+        const suppliedFingerprint = request.headers["x-ova-source-fingerprint"]
+          ?? request.headers["x-av1scope-source-fingerprint"];
+        if (expectedFingerprint !== null && suppliedFingerprint !== expectedFingerprint) {
           sendJson(response, 409, {
             error: "bound source fingerprint does not match the snapshot",
             code: "SNAPSHOT_SOURCE_FINGERPRINT_MISMATCH",
@@ -1384,7 +1619,7 @@ export function createGuiServer({
         });
         sendJson(response, result.stored.created ? 201 : 200, {
           schemaVersion: 1,
-          kind: "av1scope-snapshot-frame-inspection-result",
+          kind: "ova-snapshot-frame-inspection-result",
           parentSnapshotId: snapshotId,
           blockOverlaySnapshotId: result.stored.blockOverlaySnapshotId,
           created: result.stored.created,
@@ -1466,10 +1701,10 @@ export function createGuiServer({
           "x-content-type-options": "nosniff",
         };
         if (result.snapshot?.snapshotId) {
-          headers["x-av1scope-snapshot-id"] = result.snapshot.snapshotId;
+          headers["x-ova-snapshot-id"] = result.snapshot.snapshotId;
         }
         if (result.snapshot?.blockOverlaySnapshotId) {
-          headers["x-av1scope-block-overlay-id"] = result.snapshot.blockOverlaySnapshotId;
+          headers["x-ova-block-overlay-id"] = result.snapshot.blockOverlaySnapshotId;
         }
         response.writeHead(200, headers);
         response.end(result.json);
@@ -1478,11 +1713,16 @@ export function createGuiServer({
       if (request.method === "POST" && url.pathname === "/api/preview") {
         const input = await readRequestBody(request);
         const frameIndex = Number(url.searchParams.get("frame") ?? 0);
-        const controller = new AbortController();
-        request.once("aborted", () => controller.abort());
-        const png = await decodeFramePreview(input, frameIndex, {
-          ffmpegPath, signal: controller.signal,
-        });
+        const overlay = url.searchParams.get("overlay") === "mv" ? "mv" : null;
+        const png = await mediaGate.run(() => withClientAbort(request, response, async (controller) => {
+          try {
+            return await decodeFramePreview(input, frameIndex, {
+              ffmpegPath, signal: controller.signal, temporaryDirectory, overlay,
+            });
+          } catch (error) {
+            throw wrapMediaToolError(error, "frame preview decoding failed");
+          }
+        }));
         response.writeHead(200, {
           "content-type": "image/png",
           "content-length": png.length,
@@ -1492,46 +1732,95 @@ export function createGuiServer({
         response.end(png);
         return;
       }
+      if (request.method === "POST" && url.pathname === "/api/thumbnails") {
+        const input = await readRequestBody(request);
+        const count = Number(url.searchParams.get("count") ?? 60);
+        const width = Number(url.searchParams.get("width") ?? 144);
+        const thumbnails = await mediaGate.run(() => withClientAbort(request, response, async (controller) => {
+          try {
+            return await decodeFrameThumbnails(input, {
+              count, width, ffmpegPath, signal: controller.signal, temporaryDirectory,
+            });
+          } catch (error) {
+            throw wrapMediaToolError(error, "frame thumbnail decoding failed");
+          }
+        }));
+        sendJson(response, 200, thumbnails);
+        return;
+      }
       if (request.method === "POST" && url.pathname === "/api/frame-stats") {
         const input = await readRequestBody(request);
         const frameIndex = Number(url.searchParams.get("frame") ?? 0);
-        const controller = new AbortController();
-        request.once("aborted", () => controller.abort());
-        sendJson(response, 200, await analyzeFrameLuma(input, frameIndex, {
-          ffmpegPath, signal: controller.signal,
+        const stats = await mediaGate.run(() => withClientAbort(request, response, async (controller) => {
+          try {
+            return await analyzeFrameLuma(input, frameIndex, {
+              ffmpegPath, signal: controller.signal, temporaryDirectory,
+            });
+          } catch (error) {
+            throw wrapMediaToolError(error, "frame luma analysis failed");
+          }
         }));
+        sendJson(response, 200, stats);
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/validate-overlay") {
-        const input = JSON.parse((await readRequestBody(request, MAX_OVERLAY_JSON_BYTES)).toString("utf8"));
+        let input;
+        try {
+          input = JSON.parse((await readRequestBody(request, MAX_OVERLAY_JSON_BYTES)).toString("utf8"));
+        } catch (error) {
+          if (error.statusCode) throw error;
+          sendJson(response, 400, { error: "invalid JSON body", code: "OVERLAY_JSON_INVALID" });
+          return;
+        }
+        if (!input || typeof input !== "object" || Array.isArray(input)) {
+          sendJson(response, 400, { error: "overlay validation body must be an object", code: "OVERLAY_JSON_INVALID" });
+          return;
+        }
         sendJson(response, 200, validateBlockOverlayDocument(input.overlay, input.report));
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/header-trace") {
         const input = await readRequestBody(request);
-        const controller = new AbortController();
-        request.once("aborted", () => controller.abort());
-        sendJson(response, 200, await traceAv1Headers(input, {
-          ffmpegPath, signal: controller.signal,
+        const trace = await mediaGate.run(() => withClientAbort(request, response, async (controller) => {
+          try {
+            return await traceAv1Headers(input, {
+              ffmpegPath, signal: controller.signal,
+            });
+          } catch (error) {
+            throw wrapMediaToolError(error, "FFmpeg header trace failed");
+          }
         }));
+        sendJson(response, 200, trace);
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/compare-frame") {
         const input = await readRequestBody(request, MAX_UPLOAD_BYTES * 2 + 1024);
-        const [reference, candidate] = splitComparisonBody(input);
+        let reference;
+        let candidate;
+        try {
+          [reference, candidate] = splitComparisonBody(input);
+        } catch (error) {
+          sendJson(response, 400, { error: error.message, code: "COMPARE_PAYLOAD_INVALID" });
+          return;
+        }
         const frameIndex = Number(url.searchParams.get("frame") ?? 0);
-        const controller = new AbortController();
-        request.once("aborted", () => controller.abort());
-        sendJson(response, 200, await compareVideoFrames(reference, candidate, frameIndex, {
-          ffmpegPath, signal: controller.signal,
+        const comparison = await mediaGate.run(() => withClientAbort(request, response, async (controller) => {
+          try {
+            return await compareVideoFrames(reference, candidate, frameIndex, {
+              ffmpegPath, signal: controller.signal,
+            });
+          } catch (error) {
+            throw wrapMediaToolError(error, "frame comparison failed");
+          }
         }));
+        sendJson(response, 200, comparison);
         return;
       }
       if (request.method !== "GET" && request.method !== "HEAD") {
         sendJson(response, 405, { error: "method not allowed" });
         return;
       }
-      await serveStatic(url.pathname, response, publicDirectory);
+      await serveStatic(url.pathname, response, publicDirectory, request.method);
     } catch (error) {
       if (response.destroyed || response.writableEnded) return;
       if (!response.headersSent) {

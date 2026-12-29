@@ -7,7 +7,7 @@ import { stringifyCanonical } from "./json.js";
 import { readSnapshotManifest, readSnapshotPage } from "./snapshot-store.js";
 
 export const BLOCK_OVERLAY_SNAPSHOT_SCHEMA_VERSION = 1;
-export const BLOCK_OVERLAY_SNAPSHOT_KIND = "av1scope-block-overlay-snapshot";
+export const BLOCK_OVERLAY_SNAPSHOT_KIND = "ova-block-overlay-snapshot";
 export const DEFAULT_BLOCK_OVERLAY_CHUNK_SIZE = 1_000;
 
 const ROOT_NAME = "block-overlays";
@@ -182,7 +182,7 @@ export async function readBlockOverlayPage(
   }
   return {
     schemaVersion: 1,
-    kind: "av1scope-block-overlay-page",
+    kind: "ova-block-overlay-page",
     blockOverlaySnapshotId,
     collection,
     offset,

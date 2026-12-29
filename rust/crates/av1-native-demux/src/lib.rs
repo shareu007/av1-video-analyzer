@@ -2,10 +2,10 @@
 
 use av1_native_guard::{ContractError, SampleLimits, normalize_status, validate_sample};
 use av1_native_sys::{
-    ABI_VERSION_V1, AdapterInfoV1, CallContextV1, Demux, DemuxAdapterInfoFnV1,
-    DemuxCloseFnV1, DemuxNextSampleFnV1, DemuxOpenFnV1, DemuxOptionsV1,
-    DemuxSourceV1, DemuxStreamInfoFnV1, DiagnosticV1, MAX_PROBE_BYTES_V1,
-    MAX_SAMPLE_BYTES_V1, SampleV1, StatusCodeV1, StatusV1, StreamInfoV1,
+    ABI_VERSION_V1, AdapterInfoV1, CallContextV1, Demux, DemuxAdapterInfoFnV1, DemuxCloseFnV1,
+    DemuxNextSampleFnV1, DemuxOpenFnV1, DemuxOptionsV1, DemuxSourceV1, DemuxStreamInfoFnV1,
+    DiagnosticV1, MAX_PROBE_BYTES_V1, MAX_SAMPLE_BYTES_V1, SampleV1, StatusCodeV1, StatusV1,
+    StreamInfoV1,
 };
 use core::ffi::c_void;
 use core::fmt;
@@ -343,11 +343,7 @@ impl DemuxHandle {
         };
         let mut diagnostic = empty_diagnostic();
         let code = unsafe {
-            (self.api.stream_info)(
-                self.raw.as_ptr(),
-                &raw mut output,
-                &raw mut diagnostic,
-            )
+            (self.api.stream_info)(self.raw.as_ptr(), &raw mut output, &raw mut diagnostic)
         };
         expect_ok(code, Some(&diagnostic))?;
         if output.struct_size < struct_size::<StreamInfoV1>()
@@ -471,7 +467,9 @@ fn native_error(code: StatusCodeV1, diagnostic: Option<&DiagnosticV1>) -> DemuxE
                         && value.reserved == 0
                         && value.status == code
                 })
-                .and_then(|value| copy_borrowed_string(value.message_utf8, value.message_bytes).ok())
+                .and_then(|value| {
+                    copy_borrowed_string(value.message_utf8, value.message_bytes).ok()
+                })
                 .unwrap_or_default(),
         },
         Err(error) => DemuxError::Contract(error),
@@ -479,9 +477,7 @@ fn native_error(code: StatusCodeV1, diagnostic: Option<&DiagnosticV1>) -> DemuxE
 }
 
 fn copy_borrowed_string(pointer: *const u8, length: u32) -> Result<String, DemuxError> {
-    if length > av1_native_sys::MAX_DIAGNOSTIC_BYTES_V1
-        || (length != 0 && pointer.is_null())
-    {
+    if length > av1_native_sys::MAX_DIAGNOSTIC_BYTES_V1 || (length != 0 && pointer.is_null()) {
         return Err(DemuxError::InvalidBorrowedBytes);
     }
     if length == 0 {
@@ -525,10 +521,12 @@ unsafe extern "C" fn read_at_callback(
         return 0;
     }
     let destination = unsafe { core::slice::from_raw_parts_mut(destination, length) };
-    let result = catch_unwind(AssertUnwindSafe(|| bridge.source.read_at(offset, destination)));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        bridge.source.read_at(offset, destination)
+    }));
     match result {
         Ok(Ok(count)) if count <= length => i64::try_from(count).unwrap_or(-1),
-        Ok(Ok(_)) | Ok(Err(_)) | Err(_) => -1,
+        Ok(Ok(_) | Err(_)) | Err(_) => -1,
     }
 }
 
@@ -536,9 +534,7 @@ unsafe extern "C" fn read_at_callback(
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use av1_native_sys::{
-        ByteRangeV1, DemuxSourceV1, SAMPLE_FLAG_KEYFRAME_V1,
-    };
+    use av1_native_sys::{ByteRangeV1, DemuxSourceV1, SAMPLE_FLAG_KEYFRAME_V1};
 
     use super::*;
 
@@ -590,9 +586,8 @@ mod tests {
     ) -> StatusCodeV1 {
         let source = unsafe { *source };
         let mut signature = [0_u8; 4];
-        let read = unsafe {
-            source.read_at.unwrap()(source.user_data, 0, signature.as_mut_ptr(), 4)
-        };
+        let read =
+            unsafe { source.read_at.unwrap()(source.user_data, 0, signature.as_mut_ptr(), 4) };
         if read != 4 || signature != *b"DKIF" {
             return StatusV1::MalformedInput.code();
         }
@@ -629,12 +624,7 @@ mod tests {
         }
         let mut byte = 0_u8;
         let read = unsafe {
-            state.source.read_at.unwrap()(
-                state.source.user_data,
-                4 + state.next,
-                &raw mut byte,
-                1,
-            )
+            state.source.read_at.unwrap()(state.source.user_data, 4 + state.next, &raw mut byte, 1)
         };
         if read != 1 {
             return StatusV1::AdapterError.code();
@@ -686,7 +676,10 @@ mod tests {
         let control = CallControl::default();
         let mut demux = DemuxHandle::open(api, source, DemuxOptions::default(), &control).unwrap();
         assert_eq!(demux.stream_info().unwrap().sample_count, Some(2));
-        assert_eq!(demux.next_sample(&control).unwrap().unwrap().source_start, 4);
+        assert_eq!(
+            demux.next_sample(&control).unwrap().unwrap().source_start,
+            4
+        );
         assert_eq!(demux.next_sample(&control).unwrap().unwrap().sample_id, 1);
         assert_eq!(demux.next_sample(&control).unwrap(), None);
         assert!(!DROPPED.load(Ordering::Acquire));

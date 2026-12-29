@@ -122,7 +122,7 @@ test("native demux IPC mutation smoke only succeeds safely or rejects structural
       );
       continue;
     }
-    assert.equal(result.protocol, "av1scope.native-demux-worker.v1");
+    assert.equal(result.protocol, "ova.native-demux-worker.v1");
     assert.ok(result.samples.length <= 8);
     for (const sample of result.samples) {
       assert.equal(sample.trackId, result.stream.trackId);

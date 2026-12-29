@@ -22,7 +22,7 @@ import { readReportSnapshot } from "./snapshot-store.js";
 import { readSyntaxOverlayManifest } from "./syntax-overlay-store.js";
 
 export const CACHE_RECOVERY_REHEARSAL_SCHEMA_VERSION = 1;
-export const CACHE_RECOVERY_REHEARSAL_KIND = "av1scope-cache-recovery-rehearsal";
+export const CACHE_RECOVERY_REHEARSAL_KIND = "ova-cache-recovery-rehearsal";
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 function sha256(value) {
@@ -124,7 +124,7 @@ export async function rehearseSnapshotCacheRecovery(rootDirectory, parentSnapsho
     blockOverlaySnapshotIds,
   };
   const checkpointId = sha256(stringifyCanonical(checkpoint));
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "av1scope-recovery-"));
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "ova-recovery-"));
   const cloneRoot = path.join(workspace, "store");
   try {
     await mkdir(cloneRoot);
@@ -156,7 +156,7 @@ export async function rehearseSnapshotCacheRecovery(rootDirectory, parentSnapsho
     const initialQueryIndex = await rebuildSnapshotQueryIndex(
       cloneRoot, parentSnapshotId, "obus",
     );
-    const invalidIndexId = sha256("av1scope-recovery-invalid-index");
+    const invalidIndexId = sha256("ova-recovery-invalid-index");
     const indexDirectory = path.join(
       cloneRoot, "indexes", "derived-syntax", parentSnapshotId,
     );
@@ -165,7 +165,7 @@ export async function rehearseSnapshotCacheRecovery(rootDirectory, parentSnapsho
       cloneRoot, "indexes", "snapshot-query", parentSnapshotId, "obus",
     );
     await writeFile(
-      path.join(queryIndexDirectory, `${sha256("av1scope-recovery-invalid-query-index")}.json`),
+      path.join(queryIndexDirectory, `${sha256("ova-recovery-invalid-query-index")}.json`),
       "{broken",
       "utf8",
     );

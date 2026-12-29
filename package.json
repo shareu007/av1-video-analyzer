@@ -1,25 +1,27 @@
 {
-  "name": "av1scope-m0",
+  "name": "open-video-analyzer",
   "version": "0.1.0",
   "private": true,
-  "description": "AV1Scope reference implementation for MP4, WebM, IVF and low-overhead AV1 analysis",
+  "description": "OpenVideoAnalyzer reference implementation for MP4, WebM, IVF and low-overhead AV1 analysis",
   "type": "module",
   "bin": {
-    "av1scope": "./bin/av1scope.mjs",
-    "av1scope-gui": "./bin/av1scope-gui.mjs"
+    "open-video-analyzer": "./bin/open-video-analyzer.mjs",
+    "open-video-analyzer-gui": "./bin/open-video-analyzer-gui.mjs",
+    "ova": "./bin/open-video-analyzer.mjs",
+    "ova-gui": "./bin/open-video-analyzer-gui.mjs"
   },
   "scripts": {
     "check": "node scripts/check.mjs && node scripts/check-gui-reference.mjs && node scripts/check-native-abi.mjs && node scripts/check-ffmpeg-demux-adapter.mjs && node scripts/check-ffmpeg-provenance.mjs && node scripts/check-libaom-provenance.mjs && node scripts/check-libaom-block-golden.mjs && node scripts/check-libaom-crash-replay.mjs && node scripts/check-rust-baseline.mjs",
     "check:gui-reference": "node scripts/check-gui-reference.mjs",
     "check:ffmpeg-adapter": "node scripts/check-ffmpeg-demux-adapter.mjs",
-    "check:ffmpeg-adapter:sanitize": "AV1SCOPE_NATIVE_SANITIZERS=1 node scripts/check-ffmpeg-demux-adapter.mjs",
+    "check:ffmpeg-adapter:sanitize": "OVA_NATIVE_SANITIZERS=1 node scripts/check-ffmpeg-demux-adapter.mjs",
     "check:ffmpeg-provenance": "node scripts/check-ffmpeg-provenance.mjs",
-    "check:ffmpeg-release": "AV1SCOPE_REQUIRE_DISTRIBUTION_ELIGIBLE=1 node scripts/check-ffmpeg-provenance.mjs",
+    "check:ffmpeg-release": "OVA_REQUIRE_DISTRIBUTION_ELIGIBLE=1 node scripts/check-ffmpeg-provenance.mjs",
     "check:libaom-provenance": "node scripts/check-libaom-provenance.mjs",
-    "check:libaom-release": "AV1SCOPE_REQUIRE_LIBAOM_PRODUCER=1 node scripts/check-libaom-provenance.mjs && AV1SCOPE_REQUIRE_LIBAOM_PRODUCER=1 node scripts/check-libaom-block-golden.mjs && AV1SCOPE_REQUIRE_LIBAOM_PRODUCER=1 node scripts/check-libaom-crash-replay.mjs",
+    "check:libaom-release": "OVA_REQUIRE_LIBAOM_PRODUCER=1 node scripts/check-libaom-provenance.mjs && OVA_REQUIRE_LIBAOM_PRODUCER=1 node scripts/check-libaom-block-golden.mjs && OVA_REQUIRE_LIBAOM_PRODUCER=1 node scripts/check-libaom-crash-replay.mjs",
     "check:libaom-golden": "node scripts/check-libaom-block-golden.mjs",
     "check:native-worker": "node --test test/native-demux-worker.test.js",
-    "check:native-worker:sanitize": "AV1SCOPE_NATIVE_SANITIZERS=1 node --test test/native-demux-worker.test.js",
+    "check:native-worker:sanitize": "OVA_NATIVE_SANITIZERS=1 node --test test/native-demux-worker.test.js",
     "check:rust": "cargo fmt --manifest-path rust/Cargo.toml --all -- --check && cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings && cargo test --manifest-path rust/Cargo.toml --workspace",
     "test": "node --test test/*.test.js",
     "ci": "npm run check && npm test",
@@ -28,11 +30,13 @@
     "benchmark:snapshot": "node scripts/benchmark-snapshot.mjs",
     "benchmark:stream-index": "node --expose-gc scripts/benchmark-stream-index.mjs",
     "benchmark:overlay": "node --expose-gc scripts/benchmark-overlay.mjs",
-    "gui": "node bin/av1scope-gui.mjs",
-    "gui:check": "node bin/av1scope-gui.mjs --check",
+    "gui": "node bin/open-video-analyzer-gui.mjs",
+    "gui:check": "node bin/open-video-analyzer-gui.mjs --check",
     "native:build": "node scripts/build-native.mjs",
     "native:build:ffmpeg": "node scripts/build-ffmpeg-bundle.mjs",
-    "native:build:inspection": "node scripts/build-libaom-inspection.mjs"
+    "native:build:inspection": "node scripts/build-libaom-inspection.mjs",
+    "desktop:stage": "node desktop/scripts/stage-resources.mjs",
+    "desktop:check": "cargo check --manifest-path desktop/src-tauri/Cargo.toml"
   },
   "engines": {
     "node": ">=20"
