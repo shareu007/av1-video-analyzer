@@ -1,6 +1,8 @@
 # OpenVideoAnalyzer Windows Desktop (Tauri 2)
 
-基于 **Tauri 2 + WebView2** 的 Windows 桌面壳，托管仓库现有的 OpenVideoAnalyzer Node.js 分析服务与原生 WebGL2 前端，完整保留所有结构解析、帧预览、双码流对比、大文件 Snapshot 查询与块级叠加能力。
+基于 **Tauri 2 + WebView2** 的 Windows 桌面客户端，托管 OpenVideoAnalyzer 的 Node.js 分析服务与 WebGL2 前端，完整提供结构解析、自顶向下语法检查器、帧预览、块级叠加（Partition / Prediction / Motion Vectors / QP / Residuals）、双码流对比与大文件 Snapshot 查询能力。
+
+> **当前编码支持**：目前仅支持 **AV1**（MP4 / WebM / IVF / 裸 OBU），后续计划接入 H.264、H.265/HEVC 与 VP9。
 
 ## 架构特点
 
@@ -8,9 +10,9 @@
 - **Windows Job Object 进程树托管**（`src-tauri/src/job_object.rs`）：为 Node.js 后端进程绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`，即使桌面端异常崩溃，Windows 内核也会自动回收 Node、worker threads、FFmpeg 与 Native Worker 进程，不留孤儿进程。
 - **无控制台闪屏**：Rust 侧使用 `CREATE_NO_WINDOW`，Node 侧 FFmpeg/ffprobe 子进程统一启用 `windowsHide: true`。
 - **运行时优先内嵌、缺失回退 PATH**（`src-tauri/src/backend.rs`）：
-  1. `node.exe`：优先 `OVA_NODE_BIN` → 安装包内 `resources/runtime/node/node.exe` → 系统 `PATH`
+  1. `node.exe`：优先 `OVA_NODE_BIN`（兼容旧 `AV1SCOPE_NODE_BIN`）→ 安装包内 `resources/runtime/node/node.exe` → 系统 `PATH`
   2. `ffmpeg.exe` / `ffprobe.exe`：优先安装包内 `resources/runtime/ffmpeg/bin/` → 系统 `PATH`
-  3. 可选 C Native Worker：自动探测 `resources/runtime/native/ova_ffmpeg_demux_worker.exe` 与 `ova_inspection_worker.exe`
+  3. C11 Native Worker：自动探测安装包内 `resources/runtime/native/ova_inspection_worker.exe`（基于插桩版 `libaom v3.12.1`）与 `ova_ffmpeg_demux_worker.exe`
 - **原生文件拖拽与可写缓存目录**：`tauri.conf.json` 关闭 Tauri 拖拽拦截以直通 HTML5 拖放区；快照缓存自动写入 `%LOCALAPPDATA%\io.openvideoanalyzer.desktop\cache\snapshots`，适配只读的 `Program Files` 安装目录。
 
 ## 在 Windows 上本地开发
@@ -27,18 +29,16 @@ npm run dev
 
 ## 在 Windows 上打包安装包（NSIS `.exe` + WiX `.msi`）
 
-### 方式 A：独立离线安装包（内嵌便携版 Node.js + LGPL FFmpeg）
+### 方式 A：独立离线安装包（内嵌便携版 Node.js 22 + LGPL FFmpeg + 插桩版 libaom）
 
 ```powershell
 cd desktop
 npm install
-npm run build:win:bundle
+node scripts/fetch-windows-runtime.mjs
+node scripts/build-windows-inspection.mjs
+node scripts/stage-resources.mjs
+npm run build:win
 ```
-
-等价于依次执行：
-1. `node scripts/fetch-windows-runtime.mjs`（下载并校验 Node.js 22 win-x64 及 LGPL FFmpeg）
-2. `node scripts/stage-resources.mjs`（复制 `bin/`、`src/`、`public/`、`package.json` 到 `src-tauri/resources/backend/`）
-3. `tauri build --bundles nsis,msi`
 
 ### 方式 B：轻量安装包（复用用户系统 PATH 中的 Node.js / FFmpeg）
 
@@ -55,6 +55,6 @@ npm run build:win
 ## 通过 GitHub Actions 自动构建 Windows 安装包
 
 仓库已配置 `.github/workflows/build-windows-desktop.yml`：
-- 推送 `v*` tag 或在 GitHub Actions 页面手动触发 **Build Windows Desktop (Tauri)**；
-- 可勾选 `bundle_runtime`（默认 `true`）控制是否内嵌 Node.js + FFmpeg；
-- 构建完成后直接从 Workflow Artifacts 下载 `.exe`（NSIS）和 `.msi` 安装包。
+- 推送到 `main` / `feat/**`、发布 Release，或在 GitHub Actions 页面手动触发 **Build Windows Desktop (Tauri)** 时自动构建；
+- 手动触发时可勾选 `bundle_runtime`（默认 `true`）控制是否内嵌便携版 Node.js + LGPL FFmpeg + 插桩版 `libaom`；
+- 构建完成后直接从 Workflow Artifacts 下载 `OpenVideoAnalyzer-Windows-x64-standalone` 压缩包（含 `.exe` 与 `.msi` 安装包）。
