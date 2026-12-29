@@ -10,6 +10,8 @@ export const InputFormat = Object.freeze({
   ISOBMFF: "isobmff",
   MATROSKA: "matroska_webm",
   LOW_OVERHEAD_OBU: "low_overhead_obu",
+  H264_ANNEXB: "h264_annexb",
+  HEVC_ANNEXB: "hevc_annexb",
 });
 
 export const Severity = Object.freeze({

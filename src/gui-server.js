@@ -651,15 +651,21 @@ function wrapMediaToolError(error, fallbackMessage) {
 export async function decodeFramePreview(
   input,
   frameIndex,
-  { ffmpegPath = "ffmpeg", timeoutMs = 15000, signal = null, temporaryDirectory = os.tmpdir() } = {},
+  { ffmpegPath = "ffmpeg", timeoutMs = 15000, signal = null, temporaryDirectory = os.tmpdir(), overlay = null } = {},
 ) {
   if (!Buffer.isBuffer(input)) throw new TypeError("decodeFramePreview expects a Buffer");
   if (!Number.isInteger(frameIndex) || frameIndex < 0) throw new RangeError("frame index must be non-negative");
   if (signal?.aborted) throw new Error("FFmpeg preview cancelled");
+  const showMv = overlay === "mv";
   return withMediaInput(input, temporaryDirectory, (inputSpec, usePipe) => new Promise((resolve, reject) => {
+    const vf = showMv
+      ? `select=eq(n\\,${frameIndex}),codecview=mv=pf+bf+bb`
+      : `select=eq(n\\,${frameIndex})`;
     const args = [
-      "-hide_banner", "-loglevel", "error", "-i", inputSpec,
-      "-vf", `select=eq(n\\,${frameIndex})`, "-fps_mode", "passthrough", "-frames:v", "1",
+      "-hide_banner", "-loglevel", "error",
+      ...(showMv ? ["-flags2", "+export_mvs"] : []),
+      "-i", inputSpec,
+      "-vf", vf, "-fps_mode", "passthrough", "-frames:v", "1",
       "-f", "image2pipe", "-vcodec", "png", "pipe:1",
     ];
     const child = spawn(ffmpegPath, args, {
@@ -1707,10 +1713,11 @@ export function createGuiServer({
       if (request.method === "POST" && url.pathname === "/api/preview") {
         const input = await readRequestBody(request);
         const frameIndex = Number(url.searchParams.get("frame") ?? 0);
+        const overlay = url.searchParams.get("overlay") === "mv" ? "mv" : null;
         const png = await mediaGate.run(() => withClientAbort(request, response, async (controller) => {
           try {
             return await decodeFramePreview(input, frameIndex, {
-              ffmpegPath, signal: controller.signal, temporaryDirectory,
+              ffmpegPath, signal: controller.signal, temporaryDirectory, overlay,
             });
           } catch (error) {
             throw wrapMediaToolError(error, "frame preview decoding failed");

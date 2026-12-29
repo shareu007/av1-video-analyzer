@@ -1,8 +1,8 @@
 # OpenVideoAnalyzer Windows Desktop (Tauri 2)
 
-基于 **Tauri 2 + WebView2** 的 Windows 桌面客户端，托管 OpenVideoAnalyzer 的 Node.js 分析服务与 WebGL2 前端，完整提供结构解析、自顶向下语法检查器、帧预览、块级叠加（Partition / Prediction / Motion Vectors / QP / Residuals）、双码流对比与大文件 Snapshot 查询能力。
+基于 **Tauri 2 + WebView2** 的 Windows 桌面客户端，托管 OpenVideoAnalyzer 的 Node.js 分析服务与 WebGL2 前端，完整提供结构解析、自顶向下语法检查器、帧预览、Partition / Tile / Slice / 运动矢量与 AV1 块级叠加（Partition / Prediction / Motion Vectors / QP / Residuals）、双码流对比与大文件 Snapshot 查询能力。
 
-> **当前编码支持**：目前仅支持 **AV1**（MP4 / WebM / IVF / 裸 OBU），后续计划接入 H.264、H.265/HEVC 与 VP9。
+> **当前编码支持**：支持 **AV1**（MP4 / WebM / IVF / 裸 OBU）、**H.264 / AVC**（MP4 / MKV / MOV / Annex-B）、**H.265 / HEVC**（MP4 / MKV / MOV / Annex-B）以及 **VP9**（WebM / MKV / MP4 / IVF）。
 
 ## 架构特点
 

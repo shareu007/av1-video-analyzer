@@ -33,9 +33,18 @@ export function referenceTimelineTargets(targets, referenceState, usage) {
   });
 }
 
+function detectReportCodec(report) {
+  const raw = String(report?.source?.codec ?? report?.container?.codec ?? "av1").trim().toLowerCase();
+  if (raw === "h264" || raw === "avc" || raw === "avc1" || raw === "avc3" || raw === "v_mpeg4/iso/avc") return "h264";
+  if (raw === "hevc" || raw === "h265" || raw === "hvc1" || raw === "hev1" || raw === "v_mpegh/iso/hevc") return "hevc";
+  if (raw === "vp9" || raw === "vp90" || raw === "vp09" || raw === "v_vp9") return "vp9";
+  return "av1";
+}
+
 export function namedReferenceBindings(referenceState) {
   const summary = referenceState?.summary;
-  const inactive = summary?.showExistingFrame || ["KEY_FRAME", "INTRA_ONLY_FRAME"].includes(summary?.frameTypeName);
+  const inactive = summary?.showExistingFrame
+    || ["KEY_FRAME", "INTRA_ONLY_FRAME", "IDR", "I", "CRA", "BLA", "IRAP"].includes(summary?.frameTypeName);
   return REFERENCE_NAMES.map((name, index) => {
     const reference = index + 1;
     const binding = !inactive && referenceState?.bindings?.find((entry) => entry.reference === reference);
@@ -53,10 +62,14 @@ export function buildReferenceStateIndex(report) {
 }
 
 export function buildPictureStateIndex(report) {
+  const codec = detectReportCodec(report);
+  const isAv1 = codec === "av1";
   const slots = Array(8).fill(null), states = new Map(), obus = new Map();
   let previewIndex = 0;
   const packetPictures = new Map();
-  const headers = (report.obus ?? []).filter((obu) => (obu.frameHeaderSummary || [3, 6].includes(obu.type?.code)) && obu.type?.code !== 7);
+  const headers = isAv1
+    ? (report.obus ?? []).filter((obu) => (obu.frameHeaderSummary || [3, 6].includes(obu.type?.code)) && obu.type?.code !== 7)
+    : (report.obus ?? []).filter((obu) => Boolean(obu.frameHeaderSummary));
   const events = headers.length ? headers : (report.frames ?? []).map((frame) => ({ frameId: frame.frameId, obuId: null, frameHeaderSummary: frame.headerSummary }));
   for (const obu of events) {
     const summary = obu.frameHeaderSummary;
@@ -99,13 +112,23 @@ export function buildPictureStateIndex(report) {
     if (obu.obuId != null) obus.set(obu.obuId, state);
     if (!states.has(obu.frameId) || summary.showFrame || summary.showExistingFrame) states.set(obu.frameId, state);
   }
-  // Tile groups and redundant headers inspect the same picture, but never
-  // inherit a header from a different packet or across a temporal delimiter.
-  let current = null;
-  for (const obu of report.obus ?? []) {
-    if (current?.frameId !== obu.frameId || obu.type?.code === 2) current = null;
-    if (obus.has(obu.obuId)) current = obus.get(obu.obuId);
-    else if (current && [4, 7].includes(obu.type?.code)) obus.set(obu.obuId, current);
+  if (isAv1) {
+    // Tile groups and redundant headers inspect the same picture, but never
+    // inherit a header from a different packet or across a temporal delimiter.
+    let current = null;
+    for (const obu of report.obus ?? []) {
+      if (current?.frameId !== obu.frameId || obu.type?.code === 2) current = null;
+      if (obus.has(obu.obuId)) current = obus.get(obu.obuId);
+      else if (current && [4, 7].includes(obu.type?.code)) obus.set(obu.obuId, current);
+    }
+  } else {
+    // Non-AV1 units (SPS/PPS/VPS/SEI/subsequent slices) in the same frame map
+    // to that frame's picture so selecting any unit preserves the preview.
+    for (const obu of report.obus ?? []) {
+      if (obu.frameId != null && !obus.has(obu.obuId) && states.has(obu.frameId)) {
+        obus.set(obu.obuId, states.get(obu.frameId));
+      }
+    }
   }
   return { frames: states, obus };
 }

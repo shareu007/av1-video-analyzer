@@ -10,6 +10,11 @@ const KEY_FRAME_TYPES = new Set([
   "INTRA_ONLY_FRAME",
   "SWITCH",
   "SWITCH_FRAME",
+  "IDR",
+  "I",
+  "CRA",
+  "BLA",
+  "IRAP",
 ]);
 
 function integerText(value) {

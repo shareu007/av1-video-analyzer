@@ -24,6 +24,9 @@ const REQUIRED_GUI_ASSETS = Object.freeze([
   "preview-pan.js",
   "reference-state.js",
   "trace-compare.js",
+  "codecs/h264-view.js",
+  "codecs/hevc-view.js",
+  "codecs/vp9-view.js",
 ]);
 const MAX_VERSION_OUTPUT_BYTES = 8 * 1024;
 

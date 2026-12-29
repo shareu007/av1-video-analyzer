@@ -40,7 +40,7 @@
       </div>
       <div class="file-summary" id="file-summary">
         <strong>No bitstream open</strong>
-        <span>AV1 · MP4 / WebM / IVF / OBU</span>
+        <span>AV1 · H.264 · H.265 · VP9 · MP4 / MKV / WebM / IVF / Annex-B / OBU</span>
       </div>
       <div class="app-actions">
         <span class="service-status checking" id="service-status" role="status" aria-live="polite" title="Checking local service">Checking service…</span>
@@ -65,10 +65,10 @@
         <button class="primary-button" id="open-button" type="button">
           <span aria-hidden="true">+</span> Open bitstream
         </button>
-        <input id="file-input" type="file" accept=".ivf,.obu,.av1,.mp4,.webm,video/av1,video/mp4,video/webm,application/octet-stream" hidden>
+        <input id="file-input" type="file" accept=".ivf,.obu,.av1,.h264,.264,.h265,.265,.hevc,.vp9,.mp4,.mkv,.webm,.mov,video/av1,video/mp4,video/webm,video/x-matroska,video/quicktime,application/octet-stream" hidden>
         <input id="overlay-input" type="file" accept=".json,application/json" hidden>
-        <input id="compare-input" type="file" accept=".ivf,.obu,.av1,.mp4,.webm,video/av1,video/mp4,video/webm,application/octet-stream" hidden>
-        <input id="snapshot-source-input" type="file" accept=".ivf,.obu,.av1,.mp4,.webm,video/av1,video/mp4,video/webm,application/octet-stream" hidden>
+        <input id="compare-input" type="file" accept=".ivf,.obu,.av1,.h264,.264,.h265,.265,.hevc,.vp9,.mp4,.mkv,.webm,.mov,video/av1,video/mp4,video/webm,video/x-matroska,video/quicktime,application/octet-stream" hidden>
+        <input id="snapshot-source-input" type="file" accept=".ivf,.obu,.av1,.h264,.264,.h265,.265,.hevc,.vp9,.mp4,.mkv,.webm,.mov,video/av1,video/mp4,video/webm,video/x-matroska,video/quicktime,application/octet-stream" hidden>
       </div>
     </header>
 
@@ -133,7 +133,7 @@
                 <button class="primary-button" id="empty-open-button" type="button">Open file…</button>
                 <button class="secondary-button" id="demo-button" type="button">Open sample</button>
               </div>
-              <small>MP4 · WebM · IVF · OBU · Ctrl/⌘+O to open · [ / ] step frames · 1–6 switch views</small>
+              <small>AV1 · H.264 · H.265 · VP9 · MP4 / MKV / WebM / IVF / Annex-B / OBU · Ctrl/⌘+O to open · [ / ] step frames · 1–6 switch views</small>
             </div>
           </div>
         </section>

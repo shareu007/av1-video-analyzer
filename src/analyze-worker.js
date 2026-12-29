@@ -2,6 +2,7 @@ import { parentPort, workerData } from "node:worker_threads";
 
 import { analyzeMediaBuffer } from "./analyzer.js";
 import { writeBlockOverlaySnapshot } from "./block-overlay-store.js";
+import { getCodecDescriptor } from "./codecs/registry.js";
 import { stringifyReport } from "./json.js";
 import { inspectReportFramesInNativeWorker } from "./native-inspection-worker.js";
 import { writeReportSnapshot } from "./snapshot-store.js";
@@ -26,9 +27,13 @@ try {
     ffprobePath: workerData.ffprobePath,
     nativeDemuxWorkerExecutable: workerData.nativeDemuxWorkerExecutable,
   });
+  const rawCodec = report.source?.codec ?? report.container?.codec ?? "av1";
+  const codec = getCodecDescriptor(rawCodec)?.id ?? "av1";
   let blockOverlay = null;
-  let blockInspection = { status: "unavailable", reason: "Block inspection is not configured" };
-  if (workerData.nativeInspectionWorkerExecutable && report.frames.length > 0) {
+  let blockInspection = codec === "av1"
+    ? { status: "unavailable", reason: "Block inspection is not configured" }
+    : { status: "unavailable", reason: `Native libaom block inspection applies to AV1 only (current codec: ${codec.toUpperCase()})` };
+  if (workerData.nativeInspectionWorkerExecutable && codec === "av1" && report.frames.length > 0) {
     try {
       blockOverlay = await inspectReportFramesInNativeWorker(input, report, {
         executable: workerData.nativeInspectionWorkerExecutable,

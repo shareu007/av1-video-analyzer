@@ -32,7 +32,7 @@ export const CODEC_REGISTRY = Object.freeze({
   h264: Object.freeze({
     id: "h264",
     displayName: "H.264 / AVC",
-    status: "planned",
+    status: "supported",
     unitLabel: "NALU",
     unitPlural: "NALUs",
     codingUnitLabel: "Macroblock",
@@ -43,7 +43,7 @@ export const CODEC_REGISTRY = Object.freeze({
     ffprobeNames: Object.freeze(["h264"]),
     extensions: Object.freeze([".h264", ".264", ".mp4", ".mkv", ".ts", ".mov"]),
     capabilities: Object.freeze({
-      structuralParse: false,
+      structuralParse: true,
       headerTrace: true,
       blockInspection: false,
       saoFilter: false,
@@ -54,7 +54,7 @@ export const CODEC_REGISTRY = Object.freeze({
   hevc: Object.freeze({
     id: "hevc",
     displayName: "H.265 / HEVC",
-    status: "planned",
+    status: "supported",
     unitLabel: "NALU",
     unitPlural: "NALUs",
     codingUnitLabel: "CTU",
@@ -65,7 +65,7 @@ export const CODEC_REGISTRY = Object.freeze({
     ffprobeNames: Object.freeze(["hevc", "h265"]),
     extensions: Object.freeze([".h265", ".265", ".hevc", ".mp4", ".mkv", ".ts", ".mov"]),
     capabilities: Object.freeze({
-      structuralParse: false,
+      structuralParse: true,
       headerTrace: true,
       blockInspection: false,
       saoFilter: true,
@@ -76,7 +76,7 @@ export const CODEC_REGISTRY = Object.freeze({
   vp9: Object.freeze({
     id: "vp9",
     displayName: "VP9",
-    status: "planned",
+    status: "supported",
     unitLabel: "Frame",
     unitPlural: "Frames",
     codingUnitLabel: "Superblock",
@@ -87,7 +87,7 @@ export const CODEC_REGISTRY = Object.freeze({
     ffprobeNames: Object.freeze(["vp9"]),
     extensions: Object.freeze([".ivf", ".vp9", ".webm", ".mkv", ".mp4"]),
     capabilities: Object.freeze({
-      structuralParse: false,
+      structuralParse: true,
       headerTrace: true,
       blockInspection: false,
       saoFilter: false,
@@ -97,10 +97,27 @@ export const CODEC_REGISTRY = Object.freeze({
   }),
 });
 
+const CODEC_ALIASES = Object.freeze({
+  av01: "av1",
+  v_av1: "av1",
+  avc: "h264",
+  avc1: "h264",
+  avc3: "h264",
+  "v_mpeg4/iso/avc": "h264",
+  h265: "hevc",
+  hvc1: "hevc",
+  hev1: "hevc",
+  "v_mpegh/iso/hevc": "hevc",
+  vp09: "vp9",
+  vp90: "vp9",
+  v_vp9: "vp9",
+});
+
 export function getCodecDescriptor(codecId) {
   if (typeof codecId !== "string") return null;
   const normalized = codecId.trim().toLowerCase();
   if (CODEC_REGISTRY[normalized]) return CODEC_REGISTRY[normalized];
+  if (CODEC_ALIASES[normalized]) return CODEC_REGISTRY[CODEC_ALIASES[normalized]];
   for (const descriptor of Object.values(CODEC_REGISTRY)) {
     if (descriptor.ffprobeNames.includes(normalized)) return descriptor;
     if (descriptor.ivfFourCc.some((cc) => cc.toLowerCase() === normalized)) return descriptor;

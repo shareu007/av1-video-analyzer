@@ -19,6 +19,20 @@ import {
   diagnostic,
   finalizeReport,
 } from "./model.js";
+import {
+  analyzeH264AnnexB,
+  analyzeH264ContainerPackets,
+  isH264AnnexB,
+} from "./codecs/h264-parser.js";
+import {
+  analyzeHevcAnnexB,
+  analyzeHevcContainerPackets,
+  isHevcAnnexB,
+} from "./codecs/hevc-parser.js";
+import {
+  analyzeVp9ContainerPackets,
+  analyzeVp9Ivf,
+} from "./codecs/vp9-parser.js";
 
 const IVF_SIGNATURE = "DKIF";
 const IVF_CODEC = "AV01";
@@ -307,6 +321,9 @@ function analyzeIvf(buffer, sourceName, maxObus, maxSyntaxNodes, maxFrames) {
       diagnostics,
     });
   }
+  if (codec === "VP90") {
+    return analyzeVp9Ivf(buffer, { sourceName, maxObus, maxSyntaxNodes, maxFrames });
+  }
   if (codec !== IVF_CODEC) {
     diagnostics.push(
       diagnostic(
@@ -466,10 +483,25 @@ export function analyzeIsoBmffPackets(buffer, probe, sourceName = "<memory>", {
   const frames = [];
   const obus = [];
   const stream = probe.streams?.[0] ?? null;
+  if (stream?.codec_name === "h264") {
+    return analyzeH264ContainerPackets(buffer, probe, InputFormat.ISOBMFF, {
+      sourceName, maxObus, maxSyntaxNodes, maxFrames,
+    });
+  }
+  if (stream?.codec_name === "hevc" || stream?.codec_name === "h265") {
+    return analyzeHevcContainerPackets(buffer, probe, InputFormat.ISOBMFF, {
+      sourceName, maxObus, maxSyntaxNodes, maxFrames,
+    });
+  }
+  if (stream?.codec_name === "vp9") {
+    return analyzeVp9ContainerPackets(buffer, probe, InputFormat.ISOBMFF, {
+      sourceName, maxObus, maxSyntaxNodes, maxFrames,
+    });
+  }
   if (!stream) {
     diagnostics.push(diagnostic("ISOBMFF_VIDEO_STREAM_MISSING", Severity.FATAL, "No video stream was found in the ISO BMFF input"));
   } else if (stream.codec_name !== "av1") {
-    diagnostics.push(diagnostic("ISOBMFF_CODEC_NOT_AV1", Severity.FATAL, `Video codec is ${stream.codec_name ?? "unknown"}, expected av1`));
+    diagnostics.push(diagnostic("ISOBMFF_CODEC_NOT_AV1", Severity.FATAL, `Video codec is ${stream.codec_name ?? "unknown"}, supported codecs: av1, h264, hevc, vp9`));
   }
 
   let nextObuId = 0;
@@ -674,6 +706,21 @@ export function analyzeMatroskaPackets(buffer, probe, sourceName = "<memory>", {
   };
   const preflightDiagnostics = [];
   const stream = probe.streams?.[0] ?? null;
+  if (stream?.codec_name === "h264") {
+    return analyzeH264ContainerPackets(buffer, probe, InputFormat.MATROSKA, {
+      sourceName, maxObus, maxSyntaxNodes, maxFrames,
+    });
+  }
+  if (stream?.codec_name === "hevc" || stream?.codec_name === "h265") {
+    return analyzeHevcContainerPackets(buffer, probe, InputFormat.MATROSKA, {
+      sourceName, maxObus, maxSyntaxNodes, maxFrames,
+    });
+  }
+  if (stream?.codec_name === "vp9") {
+    return analyzeVp9ContainerPackets(buffer, probe, InputFormat.MATROSKA, {
+      sourceName, maxObus, maxSyntaxNodes, maxFrames,
+    });
+  }
   const packets = (probe.packets ?? []).filter(
     ({ stream_index: index }) => index === undefined || index === stream?.index,
   );
@@ -732,6 +779,12 @@ export function detectInputFormat(buffer) {
   if (buffer.length >= 4 && buffer.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) {
     return InputFormat.MATROSKA;
   }
+  if (isHevcAnnexB(buffer)) {
+    return InputFormat.HEVC_ANNEXB;
+  }
+  if (isH264AnnexB(buffer)) {
+    return InputFormat.H264_ANNEXB;
+  }
   return InputFormat.LOW_OVERHEAD_OBU;
 }
 
@@ -752,6 +805,8 @@ export function analyzeBuffer(
   const format = detectInputFormat(buffer);
   validateAnalysisBudgets(maxObus, maxSyntaxNodes, maxFrames);
   if (format === InputFormat.IVF) return analyzeIvf(buffer, normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames);
+  if (format === InputFormat.H264_ANNEXB) return analyzeH264AnnexB(buffer, { sourceName: normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames });
+  if (format === InputFormat.HEVC_ANNEXB) return analyzeHevcAnnexB(buffer, { sourceName: normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames });
   if (format === InputFormat.LOW_OVERHEAD_OBU) return analyzeRawObu(buffer, normalizedSourceName, maxObus, maxSyntaxNodes);
   return finalizeReport({
     source: sourceRecord(buffer, normalizedSourceName, format),
