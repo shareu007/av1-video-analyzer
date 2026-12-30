@@ -113,6 +113,7 @@ const elements = {
 const state = {
   file: null,
   bytes: null,
+  mediaSessionId: null,
   report: null,
   snapshotId: null,
   snapshotManifest: null,
@@ -1101,6 +1102,7 @@ function openSnapshot(
   state.blockOverlaySnapshotId = null;
   state.blockOverlayStore = null;
   state.bytes = null;
+  state.mediaSessionId = null;
   state.report = null;
   elements.viewportContent.innerHTML = `<div class="preview-loading"><span class="spinner"></span><p>Opening Snapshot ${snapshotId.slice(0, 12)}</p></div>`;
   void loadSnapshotManifest(snapshotId);
@@ -1115,10 +1117,29 @@ function downloadBlob(blob, filename) {
   URL.revokeObjectURL(url);
 }
 
+function hasMediaSource() {
+  return Boolean(state.bytes || state.mediaSessionId);
+}
+
+function mediaFetchUrl(baseUrl) {
+  if (!state.mediaSessionId) return baseUrl;
+  const separator = baseUrl.includes("?") ? "&" : "?";
+  return `${baseUrl}${separator}session=${encodeURIComponent(state.mediaSessionId)}`;
+}
+
+function mediaFetchBody() {
+  return state.mediaSessionId ? "" : state.bytes;
+}
+
 async function analyzeFile(file) {
-  if (file.size > 128 * 1024 * 1024) {
-    void indexLargeFile(file);
-    return;
+  const inlineLimit = state.health?.uploadLimitBytes ?? (128 * 1024 * 1024);
+  const useStreaming = file.size > inlineLimit;
+  if (useStreaming) {
+    const streamLimit = state.health?.streamingIndexUploadLimitBytes;
+    if (Number.isSafeInteger(streamLimit) && file.size > streamLimit) {
+      showToast(`File exceeds the GUI streaming limit of ${formatBytes(streamLimit)}`);
+      return;
+    }
   }
   if (/\.(?:mp4|m4v|webm|mkv|mov|ts|m2ts|flv|avi)$/i.test(file.name) &&
       state.health?.capabilities?.containerAnalysis === false) {
@@ -1127,7 +1148,7 @@ async function analyzeFile(file) {
   }
   abortOperations();
   const controller = replaceController("analysis");
-  setBusy(true, file.name, "analysis");
+  setBusy(true, useStreaming ? `${file.name} · Streaming Analysis` : file.name, "analysis");
   try {
     releaseBlockRenderer();
     state.selectedBlock = null;
@@ -1141,13 +1162,24 @@ async function analyzeFile(file) {
     state.previewView = {};
     state.previewZoom = "fit";
     state.frameStats.clear();
-    const bytes = await file.arrayBuffer();
-    const response = await fetch(`/api/analyze?name=${encodeURIComponent(file.name)}`, {
-      method: "POST",
-      headers: { "content-type": "application/octet-stream" },
-      body: bytes,
-      signal: controller.signal,
-    });
+    let bytes = null;
+    let response;
+    if (useStreaming) {
+      response = await fetch(`/api/analyze-stream?name=${encodeURIComponent(file.name)}`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: file,
+        signal: controller.signal,
+      });
+    } else {
+      bytes = await file.arrayBuffer();
+      response = await fetch(`/api/analyze?name=${encodeURIComponent(file.name)}`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: bytes,
+        signal: controller.signal,
+      });
+    }
     if (!response.ok) {
       const failure = await response.json().catch(() => ({ error: response.statusText }));
       throw apiError(response, failure);
@@ -1155,9 +1187,11 @@ async function analyzeFile(file) {
     const report = await response.json();
     const snapshotId = response.headers.get("x-ova-snapshot-id");
     const blockOverlaySnapshotId = response.headers.get("x-ova-block-overlay-id");
+    const mediaSessionId = response.headers.get("x-ova-media-session-id");
     if (state.controllers.get("analysis") !== controller) return;
     state.file = file;
-    state.bytes = new Uint8Array(bytes);
+    state.bytes = bytes ? new Uint8Array(bytes) : null;
+    state.mediaSessionId = mediaSessionId || null;
     state.report = report;
     state.overlay = report.blockOverlay ?? null;
     delete report.blockOverlay;
@@ -1536,14 +1570,14 @@ function exportFilteredFrameTable(format) {
 }
 
 async function loadTimelineThumbnails() {
-  if (!state.bytes || !state.report?.frames?.length) return;
+  if (!hasMediaSource() || !state.report?.frames?.length) return;
   const controller = replaceController("thumbnails");
   const count = Math.min(state.report.frames.length, 60);
   try {
-    const response = await fetch(`/api/thumbnails?count=${count}&width=144`, {
+    const response = await fetch(mediaFetchUrl(`/api/thumbnails?count=${count}&width=144`), {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
-      body: state.bytes,
+      body: mediaFetchBody(),
       signal: controller.signal,
     });
     if (!response.ok || state.controllers.get("thumbnails") !== controller) return;
@@ -1763,7 +1797,7 @@ function selectedPictureOverlay(frameId) {
 }
 
 async function ensureDynamicBlockOverlay(codec, previewIndex, width, height, expectedCacheKey) {
-  if (!["h264", "hevc", "vp9"].includes(codec) || !state.bytes || previewIndex == null) return;
+  if (!["h264", "hevc", "vp9"].includes(codec) || !hasMediaSource() || previewIndex == null) return;
   if (state.health?.blockInspectionCodecs?.[codec] === false) return;
   const key = dynamicBlockCacheKey(codec, previewIndex);
   const existing = state.dynamicBlocks.get(key);
@@ -1773,11 +1807,11 @@ async function ensureDynamicBlockOverlay(codec, previewIndex, width, height, exp
   state.dynamicBlocks.set(key, { status: "loading" });
   const controller = replaceController("block-inspect");
   try {
-    const query = `/api/block-inspect?frame=${previewIndex}&codec=${encodeURIComponent(codec)}&width=${width}&height=${height}`;
+    const query = mediaFetchUrl(`/api/block-inspect?frame=${previewIndex}&codec=${encodeURIComponent(codec)}&width=${width}&height=${height}`);
     const response = await fetch(query, {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
-      body: state.bytes,
+      body: mediaFetchBody(),
       signal: controller.signal,
     });
     if (!response.ok) {
@@ -1955,6 +1989,9 @@ function byteClasses(index, obu, node) {
 }
 
 function renderHex(obu, node) {
+  if (!state.bytes) {
+    return `<div class="preview-error">Hex dump unavailable in large-file streaming mode<br><small>Switch to Frame Preview, Structure Overview, or Frame Table to inspect this stream.</small></div>`;
+  }
   const focusStart = Math.max(0, obu.byteRange.start - 16);
   const focusEnd = Math.min(state.bytes.length, obu.byteRange.start + obu.byteRange.length + 16);
   const rowStart = Math.floor(focusStart / 16) * 16;
@@ -2900,10 +2937,10 @@ async function renderHeaderTrace() {
   state.headerTrace = { status: "loading" };
   const controller = replaceController("trace");
   try {
-    const response = await fetch("/api/header-trace", {
+    const response = await fetch(mediaFetchUrl("/api/header-trace"), {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
-      body: state.bytes,
+      body: mediaFetchBody(),
       signal: controller.signal,
     });
     if (!response.ok) {
@@ -2932,6 +2969,10 @@ function comparisonEnvelope(reference, candidate) {
 }
 
 async function renderComparison() {
+  if (!state.bytes) {
+    elements.viewportContent.innerHTML = `<div class="preview-error">Frame comparison is only available for files up to 128 MB</div>`;
+    return;
+  }
   if (!state.comparison) {
     elements.viewportContent.innerHTML = `<div class="hero-empty"><span class="empty-icon">⇄</span><h1>Load a comparison stream</h1><p>Align by Frame ID to compare decoded luma using MAE, PSNR, SSIM, and the absolute difference distribution.</p><button class="secondary-button" id="inline-compare-button" type="button">Choose comparison stream</button></div>`;
     elements.viewportContent.querySelector("#inline-compare-button").addEventListener("click", () => elements.compareInput.click());
@@ -3378,13 +3419,13 @@ async function renderFramePreview() {
   state.previews.set(activeCacheKey, { status: "loading" });
   const controller = replaceController("preview");
   try {
-    const queryUrl = useFfmpegMv
+    const queryUrl = mediaFetchUrl(useFfmpegMv
       ? `/api/preview?frame=${previewIndex}&overlay=mv`
-      : `/api/preview?frame=${previewIndex}`;
+      : `/api/preview?frame=${previewIndex}`);
     const response = await fetch(queryUrl, {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
-      body: state.bytes,
+      body: mediaFetchBody(),
       signal: controller.signal,
     });
     if (!response.ok) {
@@ -3483,7 +3524,7 @@ function setupBlockOverlay(
             const cached = state.previews.get(`picture:${source.picture.obuId}`) ?? state.previews.get(previewId);
             let url = cached?.status === "ready" ? cached.url : null;
             if (!url) {
-              const response = await fetch(`/api/preview?frame=${previewId}`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: state.bytes, signal: controller.signal });
+              const response = await fetch(mediaFetchUrl(`/api/preview?frame=${previewId}`), { method: "POST", headers: { "content-type": "application/octet-stream" }, body: mediaFetchBody(), signal: controller.signal });
               if (!response.ok) throw new Error(`HTTP ${response.status}`);
               const blob = await response.blob();
               if (controller.signal.aborted) return;
@@ -3732,10 +3773,10 @@ async function renderLumaStats(frameId) {
     state.frameStats.set(frameId, { status: "loading" });
     const controller = replaceController("luma");
     try {
-      const response = await fetch(`/api/frame-stats?frame=${frameId}`, {
+      const response = await fetch(mediaFetchUrl(`/api/frame-stats?frame=${frameId}`), {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
-        body: state.bytes,
+        body: mediaFetchBody(),
         signal: controller.signal,
       });
       if (!response.ok) {
@@ -3778,7 +3819,7 @@ function propertyRows(entries) {
 }
 
 function renderBitStrip(node) {
-  if (!node?.bitRange) return "";
+  if (!node?.bitRange || !state.bytes) return "";
   const bits = [];
   for (let position = 0; position < Math.min(64, node.bitRange.lengthBits); position += 1) {
     const absolute = node.bitRange.startBit + position;
@@ -4648,10 +4689,10 @@ elements.pngButton.addEventListener("click", async () => {
   const stem = state.file?.name?.replace(/\.[^.]+$/, "") || "frame";
   elements.pngButton.disabled = true;
   try {
-    const response = await fetch(`/api/preview?frame=${target.previewIndex}`, {
+    const response = await fetch(mediaFetchUrl(`/api/preview?frame=${target.previewIndex}`), {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
-      body: state.bytes,
+      body: mediaFetchBody(),
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     downloadBlob(await response.blob(), `${stem}.frame-${target.frameId}${target.picture?.obuId != null ? `.obu-${target.picture.obuId}` : ""}.png`);

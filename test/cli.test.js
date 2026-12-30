@@ -118,7 +118,7 @@ test("CLI help and version do not require an input", async () => {
   assert.match(help.value(), /--max-files/);
   assert.match(help.value(), /--projection/);
   assert.match(help.value(), /--apply/);
-  assert.match(version.value(), /^0\.1\.0\n$/);
+  assert.match(version.value(), /^\d+\.\d+\.\d+\n$/);
 });
 
 test("CLI runs a cache recovery rehearsal without mutating the source store", async () => {

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -8,6 +8,17 @@ import { inspectH264FrameViaFfmpegCli } from "./codecs/h264-block-inspector.js";
 import { InputFormat } from "./model.js";
 
 const MAX_INSPECTOR_JSON_BYTES = 128 * 1024 * 1024;
+
+async function readFilePrefix(filePath, maxBytes = 4096) {
+  const handle = await open(filePath, "r");
+  try {
+    const buffer = Buffer.alloc(maxBytes);
+    const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
 
 function runBinaryJson(executable, args, { timeoutMs = 30000, signal = null } = {}) {
   return new Promise((resolve, reject) => {
@@ -125,7 +136,7 @@ function runFfmpegRemux(ffmpegPath, args, { timeoutMs = 30000, signal = null } =
  * of an H.264, H.265/HEVC, or VP9 bitstream or container.
  */
 export async function inspectFrameBlocks(
-  inputBuffer,
+  inputSource,
   frameIndex,
   {
     codec = "auto",
@@ -140,17 +151,24 @@ export async function inspectFrameBlocks(
     temporaryDirectory = os.tmpdir(),
   } = {},
 ) {
-  if (!Buffer.isBuffer(inputBuffer)) throw new TypeError("inspectFrameBlocks expects a Buffer");
+  const isFilePath = typeof inputSource === "string" && inputSource.length > 0;
+  if (!Buffer.isBuffer(inputSource) && !isFilePath) {
+    throw new TypeError("inspectFrameBlocks expects a Buffer or file path");
+  }
   if (!Number.isInteger(frameIndex) || frameIndex < 0) {
     throw new RangeError("frameIndex must be a non-negative integer");
   }
   const normalizedCodec = String(codec || "auto").toLowerCase();
   const tempDir = await mkdtemp(path.join(temporaryDirectory, "ova-blkinspect-"));
-  const inputPath = path.join(tempDir, "input.media");
+  const inputPath = isFilePath ? inputSource : path.join(tempDir, "input.media");
 
   try {
-    await writeFile(inputPath, inputBuffer);
-    const inputFormat = detectInputFormat(inputBuffer);
+    if (!isFilePath) {
+      await writeFile(inputPath, inputSource);
+    }
+    const prefix = isFilePath ? await readFilePrefix(inputPath, 4096) : inputSource;
+    const inputFormat = detectInputFormat(prefix);
+    const remuxFrameLimit = String(frameIndex + 64);
 
     if (normalizedCodec === "h264" || normalizedCodec === "avc") {
       if (ffBlockInspectorPath) {
@@ -187,8 +205,9 @@ export async function inspectFrameBlocks(
         const args = [
           "-hide_banner", "-loglevel", "error", "-y",
           "-i", inputPath,
-          "-map", "0:v:0",
+          "-map", "0:V:0",
           "-c:v", "copy",
+          "-frames:v", remuxFrameLimit,
           ...(inputFormat === InputFormat.MPEGTS ? [] : ["-bsf:v", "hevc_mp4toannexb"]),
           "-f", "hevc",
           annexbPath,
@@ -200,8 +219,9 @@ export async function inspectFrameBlocks(
           await runFfmpegRemux(ffmpegPath, [
             "-hide_banner", "-loglevel", "error", "-y",
             "-i", inputPath,
-            "-map", "0:v:0",
+            "-map", "0:V:0",
             "-c:v", "copy",
+            "-frames:v", remuxFrameLimit,
             "-f", "hevc",
             annexbPath,
           ], { timeoutMs, signal });
@@ -223,8 +243,9 @@ export async function inspectFrameBlocks(
         await runFfmpegRemux(ffmpegPath, [
           "-hide_banner", "-loglevel", "error", "-y",
           "-i", inputPath,
-          "-map", "0:v:0",
+          "-map", "0:V:0",
           "-c:v", "copy",
+          "-frames:v", remuxFrameLimit,
           "-f", "ivf",
           ivfPath,
         ], { timeoutMs, signal });

@@ -161,8 +161,16 @@ export async function createContainerFileSnapshotInput(
     sourceName = path.basename(inputPath),
   } = {},
 ) {
-  if (![InputFormat.ISOBMFF, InputFormat.MATROSKA, InputFormat.MPEGTS, InputFormat.FLV, InputFormat.AVI].includes(format)) {
-    throw new RangeError("container file indexer requires a supported container format");
+  if (![
+    InputFormat.ISOBMFF,
+    InputFormat.MATROSKA,
+    InputFormat.MPEGTS,
+    InputFormat.FLV,
+    InputFormat.AVI,
+    InputFormat.H264_ANNEXB,
+    InputFormat.HEVC_ANNEXB,
+  ].includes(format)) {
+    throw new RangeError("container file indexer requires a supported container or Annex-B format");
   }
   throwIfFileIndexCancelled(signal);
   const handle = await open(inputPath, "r");
@@ -198,7 +206,10 @@ export async function createContainerFileSnapshotInput(
       ({ stream_index: index }) => index === undefined || index === stream.index,
     )
     : [];
-  const packets = format === InputFormat.MATROSKA
+  // Matroska Block/lacing byte-offset adjustment is only needed for AV1 OBU scanning.
+  // For H.264/HEVC/VP9, real-world MKVs (mkvmerge header-removal, BlockGroup, zlib, B-frames)
+  // don't match simple unencoded Block headers and would otherwise drop all packets.
+  const packets = (format === InputFormat.MATROSKA && isAv1)
     ? await adjustMatroskaPackets(inputPath, sourceSize, selected, diagnostics, signal)
     : selected;
   const state = {
@@ -232,20 +243,22 @@ export async function createContainerFileSnapshotInput(
           ));
           break;
         }
-        const start = Number(packet.pos);
+        const rawStart = Number(packet.pos);
         const declaredSize = Number(packet.size);
         const frameId = state.frameCount;
-        if (!Number.isSafeInteger(start) || start < 0 ||
-            !Number.isSafeInteger(declaredSize) || declaredSize < 0) {
+        const hasValidPos = Number.isSafeInteger(rawStart) && rawStart >= 0;
+        const hasValidSize = Number.isSafeInteger(declaredSize) && declaredSize >= 0;
+        if (!hasValidSize || (isAv1 && !hasValidPos)) {
           diagnostics.push(diagnostic(
             "ISOBMFF_PACKET_RANGE_INVALID", Severity.ERROR,
             `Packet ${frameId} has invalid pos/size metadata`, { frameId },
           ));
           continue;
         }
-        const available = Math.max(0, sourceSize - start);
+        const start = hasValidPos ? Math.min(rawStart, sourceSize) : 0;
+        const available = hasValidPos ? Math.max(0, sourceSize - start) : sourceSize;
         const actualSize = Math.min(declaredSize, available);
-        const complete = start <= sourceSize && actualSize === declaredSize;
+        const complete = hasValidPos ? (rawStart <= sourceSize && actualSize === declaredSize) : true;
         const obuIds = [];
         const scanState = { limitReached: false, nextObuId };
         if (isAv1) {
@@ -276,8 +289,8 @@ export async function createContainerFileSnapshotInput(
           dts: packet.dts === undefined || packet.dts === null ? null : String(packet.dts),
           duration: packet.duration === undefined || packet.duration === null
             ? null : String(packet.duration),
-          sampleRange: byteRange(Math.min(start, sourceSize), actualSize),
-          payloadRange: byteRange(Math.min(start, sourceSize), actualSize),
+          sampleRange: byteRange(start, actualSize),
+          payloadRange: byteRange(start, actualSize),
           declaredSize,
           complete,
           keyframe: String(packet.flags ?? "").startsWith("K"),
@@ -288,7 +301,7 @@ export async function createContainerFileSnapshotInput(
         if (!complete) diagnostics.push(diagnostic(
           "ISOBMFF_PACKET_TRUNCATED", Severity.ERROR,
           `Packet declares ${declaredSize} bytes but only ${actualSize} are available`,
-          { range: byteRange(Math.min(start, sourceSize), actualSize), frameId },
+          { range: byteRange(start, actualSize), frameId },
         ));
         if (!complete || scanState.limitReached) break;
       }
@@ -308,12 +321,15 @@ export async function createContainerFileSnapshotInput(
       for (const packet of packets) {
         throwIfFileIndexCancelled(signal);
         if (frameId >= state.frameCount) break;
-        const start = Number(packet.pos);
+        const rawStart = Number(packet.pos);
         const declaredSize = Number(packet.size);
-        if (!Number.isSafeInteger(start) || start < 0 ||
-            !Number.isSafeInteger(declaredSize) || declaredSize < 0) continue;
-        const actualSize = Math.min(declaredSize, Math.max(0, sourceSize - start));
-        const complete = start <= sourceSize && actualSize === declaredSize;
+        const hasValidPos = Number.isSafeInteger(rawStart) && rawStart >= 0;
+        const hasValidSize = Number.isSafeInteger(declaredSize) && declaredSize >= 0;
+        if (!hasValidSize || (isAv1 && !hasValidPos)) continue;
+        const start = hasValidPos ? Math.min(rawStart, sourceSize) : 0;
+        const available = hasValidPos ? Math.max(0, sourceSize - start) : sourceSize;
+        const actualSize = Math.min(declaredSize, available);
+        const complete = hasValidPos ? (rawStart <= sourceSize && actualSize === declaredSize) : true;
         const scanState = { limitReached: false, nextObuId };
         if (isAv1) {
           for await (const obu of scanObuFileRange(reader, {
@@ -336,7 +352,7 @@ export async function createContainerFileSnapshotInput(
           nextObuId += 1;
           state.obuCount += 1;
           state.allObusComplete &&= complete;
-          const unitRange = byteRange(Math.min(start, sourceSize), actualSize);
+          const unitRange = byteRange(start, actualSize);
           yield {
             schemaVersion: SCHEMA_VERSION,
             obuId,
@@ -357,7 +373,7 @@ export async function createContainerFileSnapshotInput(
           scanState.limitReached = true;
         }
         frameId += 1;
-        if (declaredSize > actualSize || scanState.limitReached) break;
+        if (!complete || scanState.limitReached) break;
       }
       state.obuScanFinished = true;
     } finally {
