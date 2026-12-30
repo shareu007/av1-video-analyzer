@@ -556,6 +556,17 @@ static int build_h264_blocks(
       }
 
       /* No MV side-data in this MB: partition by debug part_ch */
+      int inferred_intra = (!df_matches && sd_mv != NULL && !is_intra_frame);
+      if (inferred_intra) {
+        any_mode = 1;
+        OutputBlock b;
+        memset(&b, 0, sizeof(b));
+        b.x = x0; b.y = y0; b.w = 16; b.h = 16;
+        b.partition = "none"; b.mode = "intra"; b.skip = 0; b.intra_mode = "INTRA";
+        b.has_qp = has_q; b.qp = q; b.has_quant_delta = has_q && has_base_qp; b.quant_delta = q - base_qp;
+        if (!emit_clipped_block(out, b, frame_w, frame_h)) goto fail;
+        continue;
+      }
       const char *mode_str = is_skip ? "skip" : ((type_ch == '?' && !is_intra_frame) ? "unknown" : "inter");
       const char *inter_lbl = NULL;
       if (type_ch == 'S') inter_lbl = "SKIP";
