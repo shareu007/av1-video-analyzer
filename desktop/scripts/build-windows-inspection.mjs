@@ -35,6 +35,8 @@ const LIBDE265_REPO = process.env.OVA_LIBDE265_REPO || "https://github.com/struk
 const LIBDE265_TAG = process.env.OVA_LIBDE265_TAG || "v1.0.15";
 const LIBVPX_REPO = process.env.OVA_LIBVPX_REPO || "https://github.com/webmproject/libvpx.git";
 const LIBVPX_TAG = process.env.OVA_LIBVPX_TAG || "v1.15.0";
+const OPENH264_REPO = process.env.OVA_OPENH264_REPO || "https://github.com/cisco/openh264.git";
+const OPENH264_TAG = process.env.OVA_OPENH264_TAG || "v2.6.0";
 
 const BUILD_ROOT = process.env.OVA_WIN_INSPECTION_BUILD_DIR
   ? path.resolve(process.env.OVA_WIN_INSPECTION_BUILD_DIR)
@@ -80,6 +82,7 @@ async function main() {
   const de265Src = path.join(BUILD_ROOT, "libde265-src");
   const de265Build = path.join(BUILD_ROOT, "libde265-build");
   const vpxSrc = path.join(BUILD_ROOT, "libvpx-src");
+  const openh264Src = path.join(BUILD_ROOT, "openh264-src");
   const nativeBuild = path.join(BUILD_ROOT, "native-build");
   const jobs = String(Math.max(2, os.cpus().length));
 
@@ -131,12 +134,15 @@ async function main() {
   // 4. Shallow clone libvpx v1.15.0 for generic-C VP9 block inspection
   run("git", ["clone", "--depth", "1", "--branch", LIBVPX_TAG, LIBVPX_REPO, vpxSrc]);
 
-  // 5. Check whether FFmpeg dev headers/import libs were staged by fetch-windows-runtime.mjs
+  // 5. Shallow clone OpenH264 v2.6.0 for real H.264 4x4/8x8/16x16 partition & mode inspection
+  run("git", ["clone", "--depth", "1", "--branch", OPENH264_TAG, OPENH264_REPO, openh264Src]);
+
+  // 6. Check whether FFmpeg dev headers/import libs were staged by fetch-windows-runtime.mjs
   const ffmpegIncludeDir = path.join(FFMPEG_DEV_DIR, "include");
   const ffmpegLibDir = path.join(FFMPEG_DEV_DIR, "lib");
   const hasFfmpegDev = (await exists(ffmpegIncludeDir)) && (await exists(ffmpegLibDir));
 
-  // 6. Configure and build all native inspectors in one CMake tree
+  // 7. Configure and build all native inspectors in one CMake tree
   const buildId = `libaom-${LIBAOM_TAG}-win-x64-inspection`;
   const cmakeArgs = [
     "-S", path.join(REPO_ROOT, "native"),
@@ -151,8 +157,9 @@ async function main() {
     `-DOVA_LIBDE265_BUILD_DIR=${de265Build}`,
     `-DOVA_LIBDE265_LIBRARY=${de265Lib}`,
     `-DOVA_LIBVPX_SOURCE_DIR=${vpxSrc}`,
+    `-DOVA_OPENH264_SOURCE_DIR=${openh264Src}`,
   ];
-  const targets = ["ova_inspection_worker", "ova_hevc_inspector", "ova_vp9_inspector"];
+  const targets = ["ova_inspection_worker", "ova_hevc_inspector", "ova_vp9_inspector", "ova_h264_inspector"];
   if (hasFfmpegDev) {
     cmakeArgs.push(
       `-DOVA_FFMPEG_INCLUDE_DIR=${ffmpegIncludeDir}`,
@@ -189,7 +196,7 @@ async function main() {
     }
   }
 
-  // 7. End-to-end AV1 smoke test (demo sample + non-square 384x128 wide frame)
+  // 8. End-to-end AV1 smoke test (demo sample + non-square 384x128 wide frame)
   const stagedWorker = staged.ova_inspection_worker;
   const sample = Buffer.from(demoSampleBytes());
   const report = analyzeBuffer(sample, { sourceName: "demo-sample.ivf" });
@@ -219,17 +226,54 @@ async function main() {
   assert.equal(maxX, 384, `expected full-width block coverage to x=384, got ${maxX}`);
   assert.equal(maxY, 128, `expected full-height block coverage to y=128, got ${maxY}`);
 
-  // 8. Quick CLI usage smoke check for HEVC, VP9, and H.264 native block inspectors
+  // 9. CLI usage + real decode smoke check for H.264, HEVC, VP9, and FFmpeg fallback native block inspectors
   const smokeEnv = {
     ...process.env,
     PATH: (await exists(FFMPEG_BIN_DIR))
       ? `${FFMPEG_BIN_DIR}${path.delimiter}${process.env.PATH || ""}`
       : process.env.PATH,
   };
-  for (const key of ["ova_hevc_inspector", "ova_vp9_inspector", "ova_ff_block_inspector"]) {
+  for (const key of ["ova_h264_inspector", "ova_hevc_inspector", "ova_vp9_inspector", "ova_ff_block_inspector"]) {
     if (!staged[key]) continue;
     const probe = spawnSync(staged[key], [], { env: smokeEnv, encoding: "utf8" });
     assert.equal(probe.status, 2, `expected usage exit code 2 from ${key}, got ${probe.status}: ${probe.stderr}`);
+  }
+
+  const ffmpegBin = (await exists(path.join(FFMPEG_BIN_DIR, `ffmpeg${EXE_EXT}`)))
+    ? path.join(FFMPEG_BIN_DIR, `ffmpeg${EXE_EXT}`)
+    : "ffmpeg";
+  const ffmpegCheck = spawnSync(ffmpegBin, ["-version"], { env: smokeEnv, encoding: "utf8" });
+  if (ffmpegCheck.status === 0) {
+    const smokeDir = path.join(BUILD_ROOT, "smoke");
+    await mkdir(smokeDir, { recursive: true });
+    if (staged.ova_h264_inspector) {
+      const h264Path = path.join(smokeDir, "smoke.h264");
+      run(ffmpegBin, [
+        "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=25:duration=0.2",
+        "-c:v", "libx264", "-profile:v", "high", "-bf", "2", "-f", "h264", h264Path,
+      ], { env: smokeEnv });
+      const h264Out = spawnSync(staged.ova_h264_inspector, [h264Path, "0"], { env: smokeEnv, encoding: "utf8" });
+      assert.equal(h264Out.status, 0, `ova_h264_inspector failed: ${h264Out.stderr}`);
+      const h264Json = JSON.parse(h264Out.stdout);
+      assert.ok(Array.isArray(h264Json.blocks) && h264Json.blocks.length > 0, "expected H.264 blocks");
+      assert.ok(
+        h264Json.blocks.some((b) => b.width < 16 || b.height < 16),
+        "expected sub-16x16 H.264 partitions (8x8/4x4) on testsrc2 High profile IDR",
+      );
+      process.stdout.write(`H.264 smoke OK: ${h264Json.blocks.length} blocks (producer=${h264Json.producer})\n`);
+    }
+    if (staged.ova_vp9_inspector) {
+      const vp9Path = path.join(smokeDir, "smoke.ivf");
+      run(ffmpegBin, [
+        "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=25:duration=0.2",
+        "-c:v", "libvpx-vp9", "-cpu-used", "8", "-f", "ivf", vp9Path,
+      ], { env: smokeEnv });
+      const vp9Out = spawnSync(staged.ova_vp9_inspector, [vp9Path, "0"], { env: smokeEnv, encoding: "utf8" });
+      assert.equal(vp9Out.status, 0, `ova_vp9_inspector failed: ${vp9Out.stderr}`);
+      const vp9Json = JSON.parse(vp9Out.stdout);
+      assert.ok(Array.isArray(vp9Json.blocks) && vp9Json.blocks.length > 0, "expected VP9 blocks");
+      process.stdout.write(`VP9 smoke OK: ${vp9Json.blocks.length} blocks (producer=${vp9Json.producer})\n`);
+    }
   }
 
   process.stdout.write(

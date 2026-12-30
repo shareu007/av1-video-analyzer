@@ -15,11 +15,18 @@ function isIsoBmffBuffer(input) {
   return ["ftyp", "moov", "mdat", "free", "wide", "skip", "styp"].includes(boxType);
 }
 
+function isMediaSource(input) {
+  return Buffer.isBuffer(input) || (typeof input === "string" && input.length > 0);
+}
+
 async function decodeGrayFrame(input, frameIndex, { ffmpegPath, timeoutMs, signal }) {
   let tempDir = null;
   let inputSpec = "pipe:0";
   let usePipe = true;
-  if (isIsoBmffBuffer(input)) {
+  if (typeof input === "string") {
+    inputSpec = input;
+    usePipe = false;
+  } else if (isIsoBmffBuffer(input)) {
     tempDir = await mkdtemp(path.join(os.tmpdir(), "ova-cmp-"));
     inputSpec = path.join(tempDir, "input.mp4");
     await writeFile(inputSpec, input);
@@ -28,7 +35,8 @@ async function decodeGrayFrame(input, frameIndex, { ffmpegPath, timeoutMs, signa
   try {
     return await new Promise((resolve, reject) => {
       const args = [
-        "-hide_banner", "-loglevel", "error", "-i", inputSpec,
+        "-hide_banner", "-loglevel", "error", "-noautorotate", "-i", inputSpec,
+        "-map", "0:V:0",
         "-vf", `select=eq(n\\,${frameIndex}),format=gray`, "-fps_mode", "passthrough", "-frames:v", "1",
         "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
       ];
@@ -146,15 +154,18 @@ export async function compareVideoFrames(
   referenceInput,
   candidateInput,
   frameIndex,
-  { ffmpegPath = "ffmpeg", timeoutMs = 15000, signal = null } = {},
+  { candidateFrameIndex = frameIndex, ffmpegPath = "ffmpeg", timeoutMs = 15000, signal = null } = {},
 ) {
-  if (!Buffer.isBuffer(referenceInput) || !Buffer.isBuffer(candidateInput)) {
-    throw new TypeError("compareVideoFrames expects two Buffers");
+  if (!isMediaSource(referenceInput) || !isMediaSource(candidateInput)) {
+    throw new TypeError("compareVideoFrames expects two Buffers or file paths");
   }
   if (!Number.isInteger(frameIndex) || frameIndex < 0) throw new RangeError("frame index must be non-negative");
+  if (!Number.isInteger(candidateFrameIndex) || candidateFrameIndex < 0) {
+    throw new RangeError("candidate frame index must be non-negative");
+  }
   const [reference, candidate] = await Promise.all([
     decodeGrayFrame(referenceInput, frameIndex, { ffmpegPath, timeoutMs, signal }),
-    decodeGrayFrame(candidateInput, frameIndex, { ffmpegPath, timeoutMs, signal }),
+    decodeGrayFrame(candidateInput, candidateFrameIndex, { ffmpegPath, timeoutMs, signal }),
   ]);
   return { frameIndex, ...compareGrayFrames(reference, candidate) };
 }

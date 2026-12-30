@@ -24,6 +24,11 @@ const WORKERS = Object.freeze({
     environmentVariable: "OVA_NATIVE_INSPECTION_WORKER",
     legacyEnvironmentVariable: "AV1SCOPE_NATIVE_INSPECTION_WORKER",
   },
+  h264Inspector: {
+    basename: "ova_h264_inspector",
+    environmentVariable: "OVA_H264_INSPECTOR",
+    legacyEnvironmentVariable: "AV1SCOPE_H264_INSPECTOR",
+  },
   ffBlockInspector: {
     basename: "ova_ff_block_inspector",
     environmentVariable: "OVA_FF_BLOCK_INSPECTOR",
@@ -245,7 +250,7 @@ export async function resolveGuiNativeWorkers(options = {}, {
   const resolvedDemuxCandidates = ffmpegBundle.available
     ? [ffmpegBundle.artifacts.demuxWorker, ...defaultDemuxCandidates]
     : defaultDemuxCandidates;
-  const [demux, inspection, ffBlockInspector, hevcInspector, vp9Inspector] = await Promise.all([
+  const [demux, inspection, h264Inspector, ffBlockInspector, hevcInspector, vp9Inspector] = await Promise.all([
     discoverNativeWorker("demux", {
       explicitPath: options.nativeDemuxWorkerExecutable ?? null,
       disabled,
@@ -259,6 +264,13 @@ export async function resolveGuiNativeWorkers(options = {}, {
       environment,
       candidatePaths: inspectionCandidatePaths
         ?? defaultNativeWorkerCandidates("inspection", { platform }),
+      platform,
+    }),
+    discoverNativeWorker("h264Inspector", {
+      explicitPath: options.h264InspectorExecutable ?? null,
+      disabled,
+      environment,
+      candidatePaths: defaultNativeWorkerCandidates("h264Inspector", { platform }),
       platform,
     }),
     discoverNativeWorker("ffBlockInspector", {
@@ -290,10 +302,11 @@ export async function resolveGuiNativeWorkers(options = {}, {
     ffmpegBundleDiscovery: ffmpegBundle,
     nativeDemuxWorkerExecutable: demux.path,
     nativeInspectionWorkerExecutable: inspection.path,
+    h264InspectorExecutable: h264Inspector.available ? h264Inspector.path : null,
     ffBlockInspectorExecutable: ffBlockInspector.available ? ffBlockInspector.path : null,
     hevcInspectorExecutable: hevcInspector.available ? hevcInspector.path : null,
     vp9InspectorExecutable: vp9Inspector.available ? vp9Inspector.path : null,
-    nativeWorkerDiscovery: { demux, inspection, ffBlockInspector, hevcInspector, vp9Inspector },
+    nativeWorkerDiscovery: { demux, inspection, h264Inspector, ffBlockInspector, hevcInspector, vp9Inspector },
     nativeWorkersResolved: true,
   };
 }

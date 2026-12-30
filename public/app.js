@@ -143,6 +143,8 @@ const state = {
   dynamicBlocks: new Map(),
   thumbnails: new Map(),
   frameStats: new Map(),
+  sessionBytesCache: new Map(),
+  loadingWindows: new Set(),
   blockStatisticsCache: new WeakMap(),
   referenceStateCache: new WeakMap(),
   referenceStateOpen: false,
@@ -1121,14 +1123,173 @@ function hasMediaSource() {
   return Boolean(state.bytes || state.mediaSessionId);
 }
 
-function mediaFetchUrl(baseUrl) {
+function frameMediaLocation(frameId) {
+  const frame = state.report?.frames?.find((candidate) => candidate.frameId === frameId) ?? null;
+  const windowId = frame?.windowId ?? null;
+  const localFrameIndex = Number.isInteger(frame?.localFrameIndex) ? frame.localFrameIndex : null;
+  return { frame, windowId, localFrameIndex };
+}
+
+function mediaFetchUrl(baseUrl, { windowId = null, source = null } = {}) {
   if (!state.mediaSessionId) return baseUrl;
-  const separator = baseUrl.includes("?") ? "&" : "?";
-  return `${baseUrl}${separator}session=${encodeURIComponent(state.mediaSessionId)}`;
+  let url = `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}session=${encodeURIComponent(state.mediaSessionId)}`;
+  if (windowId) url += `&window=${encodeURIComponent(windowId)}`;
+  if (source) url += `&source=${encodeURIComponent(source)}`;
+  return url;
 }
 
 function mediaFetchBody() {
   return state.mediaSessionId ? "" : state.bytes;
+}
+
+function mergeSessionWindowPayload(payload) {
+  const report = state.report;
+  if (!report || !payload || !Array.isArray(payload.frames)) return;
+  const { windowId, startFrame, frames: localFrames, obus: localObus = [], syntaxNodes: localNodes = [] } = payload;
+
+  let nextObuId = 0;
+  for (const obu of report.obus ?? []) {
+    if (Number.isInteger(obu.obuId) && obu.obuId >= nextObuId) nextObuId = obu.obuId + 1;
+  }
+  let nextNodeId = 0;
+  for (const node of report.syntaxNodes ?? []) {
+    if (Number.isInteger(node.nodeId) && node.nodeId >= nextNodeId) nextNodeId = node.nodeId + 1;
+  }
+
+  const obusByLocalFrame = new Map();
+  for (const obu of localObus) {
+    if (obu.frameId === null || obu.frameId === undefined) continue;
+    const list = obusByLocalFrame.get(obu.frameId) ?? [];
+    list.push(obu);
+    obusByLocalFrame.set(obu.frameId, list);
+  }
+  const nodesByLocalObu = new Map();
+  for (const node of localNodes) {
+    const list = nodesByLocalObu.get(node.obuId) ?? [];
+    list.push(node);
+    nodesByLocalObu.set(node.obuId, list);
+  }
+
+  const frameById = new Map(report.frames.map((frame) => [frame.frameId, frame]));
+  let newlyLoaded = 0;
+  for (let localIdx = 0; localIdx < localFrames.length; localIdx += 1) {
+    const localFrame = localFrames[localIdx];
+    const globalFrameId = startFrame + localIdx;
+    const targetFrame = frameById.get(globalFrameId);
+    if (!targetFrame || targetFrame.windowLoaded === true) continue;
+
+    const frameObus = obusByLocalFrame.get(localFrame.frameId) ?? [];
+    const newObuIds = [];
+    for (const localObu of frameObus) {
+      const globalObuId = nextObuId++;
+      const childNodes = nodesByLocalObu.get(localObu.obuId) ?? [];
+      const newNodeIds = [];
+      for (const localNode of childNodes) {
+        const globalNodeId = nextNodeId++;
+        newNodeIds.push(globalNodeId);
+        report.syntaxNodes.push({
+          ...localNode,
+          nodeId: globalNodeId,
+          obuId: globalObuId,
+          frameId: globalFrameId,
+        });
+      }
+      newObuIds.push(globalObuId);
+      report.obus.push({
+        ...localObu,
+        obuId: globalObuId,
+        frameId: globalFrameId,
+        windowId,
+        syntaxNodeIds: newNodeIds,
+      });
+    }
+
+    targetFrame.obuIds = newObuIds;
+    targetFrame.headerSummary = localFrame.headerSummary ?? targetFrame.headerSummary;
+    targetFrame.keyframe = Boolean(localFrame.keyframe);
+    targetFrame.complete = localFrame.complete ?? true;
+    targetFrame.sampleRange = localFrame.sampleRange ?? targetFrame.sampleRange;
+    targetFrame.payloadRange = localFrame.payloadRange ?? targetFrame.payloadRange;
+    if (localFrame.superframe) targetFrame.superframe = localFrame.superframe;
+    targetFrame.windowLoaded = true;
+    targetFrame.windowId = windowId;
+    targetFrame.localFrameIndex = localIdx;
+    newlyLoaded += 1;
+  }
+
+  if (report.lazyWindow) {
+    report.lazyWindow.loadedFrames = (report.lazyWindow.loadedFrames ?? 0) + newlyLoaded;
+    report.lazyWindow.loadedRanges = [...(report.lazyWindow.loadedRanges ?? []), [startFrame, startFrame + Math.max(0, localFrames.length - 1)]];
+  }
+  if (report.summary) {
+    report.summary.obuCount = report.obus.length;
+    report.summary.syntaxNodeCount = report.syntaxNodes.length;
+  }
+  state.referenceStateCache.delete(report);
+}
+
+async function loadWindowThumbnails(windowId, startFrame, frameCount) {
+  if (!state.mediaSessionId || !windowId || !(frameCount > 0)) return;
+  const count = Math.min(frameCount, 40);
+  try {
+    const response = await fetch(mediaFetchUrl(`/api/thumbnails?count=${count}&width=144`, { windowId }), {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "",
+    });
+    if (!response.ok) return;
+    const payload = await response.json();
+    for (const item of payload?.thumbnails ?? []) {
+      if (Number.isInteger(item?.index) && typeof item?.dataUrl === "string") {
+        state.thumbnails.set(startFrame + item.index, item.dataUrl);
+      }
+    }
+    applyTimelineThumbnails();
+  } catch {
+    // Progressive enhancement only.
+  }
+}
+
+async function ensureFrameWindowLoaded(frameId) {
+  if (!state.mediaSessionId || !state.report?.lazyWindow?.enabled) return true;
+  const frame = state.report.frames.find((candidate) => candidate.frameId === frameId);
+  if (!frame || frame.windowLoaded !== false) return true;
+  const bucketKey = Math.floor(frameId / 30);
+  if (state.loadingWindows.has(bucketKey)) return false;
+  state.loadingWindows.add(bucketKey);
+  const controller = replaceController("session-window");
+  try {
+    const url = `/api/session-window?session=${encodeURIComponent(state.mediaSessionId)}&start=${frameId}&count=30`;
+    const response = await fetch(url, { method: "POST", signal: controller.signal });
+    if (!response.ok) {
+      const failure = await response.json().catch(() => ({ error: response.statusText }));
+      throw new Error(failure.error ?? `HTTP ${response.status}`);
+    }
+    const payload = await response.json();
+    if (state.controllers.get("session-window") !== controller) return false;
+    mergeSessionWindowPayload(payload);
+    void loadWindowThumbnails(payload.windowId, payload.startFrame, payload.frames?.length ?? 0);
+    if (state.selectedFrameId === frameId) {
+      const refreshed = state.report.frames.find((candidate) => candidate.frameId === frameId);
+      if (refreshed?.obuIds?.length) {
+        state.selection = { kind: "obu", id: pictureStateIndex()?.frames.get(frameId)?.obuId ?? refreshed.obuIds[0] };
+      }
+      renderTimeline();
+      renderStructure();
+      renderSelection();
+    } else {
+      renderTimeline();
+    }
+    return true;
+  } catch (error) {
+    if (error.name !== "AbortError") {
+      showToast(`Failed to decode frame ${frameId} window: ${error.message}`);
+    }
+    return false;
+  } finally {
+    state.loadingWindows.delete(bucketKey);
+    if (state.controllers.get("session-window") === controller) state.controllers.delete("session-window");
+  }
 }
 
 async function analyzeFile(file) {
@@ -1158,7 +1319,9 @@ async function analyzeFile(file) {
     state.previews.clear();
     state.dynamicBlocks.clear();
     state.thumbnails.clear();
-    abortOperations("thumbnails", "block-inspect");
+    state.sessionBytesCache.clear();
+    state.loadingWindows.clear();
+    abortOperations("thumbnails", "block-inspect", "session-window", "session-bytes");
     state.previewView = {};
     state.previewZoom = "fit";
     state.frameStats.clear();
@@ -1348,6 +1511,9 @@ function selectFrame(frameId) {
   renderTimeline();
   renderStructure();
   renderSelection();
+  if (frame.windowLoaded === false && state.mediaSessionId) {
+    void ensureFrameWindowLoaded(frameId);
+  }
 }
 
 function updateFrameNavigation() {
@@ -1572,9 +1738,12 @@ function exportFilteredFrameTable(format) {
 async function loadTimelineThumbnails() {
   if (!hasMediaSource() || !state.report?.frames?.length) return;
   const controller = replaceController("thumbnails");
-  const count = Math.min(state.report.frames.length, 60);
+  const isLazy = Boolean(state.report.lazyWindow?.enabled);
+  const count = isLazy
+    ? Math.min(state.report.lazyWindow.loadedFrames ?? 30, 30)
+    : Math.min(state.report.frames.length, 60);
   try {
-    const response = await fetch(mediaFetchUrl(`/api/thumbnails?count=${count}&width=144`), {
+    const response = await fetch(mediaFetchUrl(`/api/thumbnails?count=${count}&width=144`, isLazy ? { windowId: "w0" } : {}), {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: mediaFetchBody(),
@@ -1597,6 +1766,7 @@ async function loadTimelineThumbnails() {
 }
 
 function frameThumbnailUrl(frame) {
+  if (state.thumbnails.has(frame.frameId)) return state.thumbnails.get(frame.frameId);
   const framePicture = pictureStateIndex()?.frames.get(frame.frameId)?.picture;
   const previewIndex = framePicture?.previewIndex ?? framePicture?.previewFrameId ?? frame.decodeIndex;
   if (previewIndex == null) return null;
@@ -1775,31 +1945,33 @@ function referenceStateFor(frameId) {
   return selected?.frameId === frameId ? selected : index?.frames.get(frameId) ?? null;
 }
 
-function dynamicBlockCacheKey(codec, previewIndex) {
-  return `${codec}:${previewIndex}`;
+function dynamicBlockCacheKey(codec, requestFrameIndex, windowId = null) {
+  return `${codec}:${windowId ?? "base"}:${requestFrameIndex}`;
 }
 
 function selectedPictureOverlay(frameId) {
+  const codec = reportCodec(state.report);
   const selected = referenceStateFor(frameId);
-  // Native overlays currently describe only the packet's displayed picture.
-  // A hidden picture's later display packet does not provide its coding blocks.
-  if (selected?.picture?.hidden || selected?.summary?.showExistingFrame || selected && !selected.picture) return null;
+  // AV1 static overlays describe only the packet's newly coded displayed picture.
+  // For non-AV1 codecs (e.g. VP9), dynamic native inspection snapshots per-DPB-slot
+  // blocks and supports show_existing_frame directly.
+  if (selected?.picture?.hidden || (codec === "av1" && selected?.summary?.showExistingFrame)) return null;
+  if (codec === "av1" && selected && !selected.picture) return null;
   const displayed = pictureStateIndex()?.frames.get(frameId);
   if (displayed && selected?.obuId != null && displayed.obuId !== selected.obuId) return null;
   const staticOverlay = state.overlay?.frames?.find((frame) => frame.frameId === frameId) ?? null;
   if (staticOverlay) return staticOverlay;
-  const codec = reportCodec(state.report);
   if (codec === "av1") return null;
   const target = picturePreviewTarget();
-  if (target.frameId !== frameId || target.previewIndex == null) return null;
-  const dynamic = state.dynamicBlocks.get(dynamicBlockCacheKey(codec, target.previewIndex));
+  if (target.frameId !== frameId || target.requestFrameIndex == null) return null;
+  const dynamic = state.dynamicBlocks.get(dynamicBlockCacheKey(codec, target.requestFrameIndex, target.windowId));
   return dynamic?.status === "ready" ? dynamic.data : null;
 }
 
-async function ensureDynamicBlockOverlay(codec, previewIndex, width, height, expectedCacheKey) {
-  if (!["h264", "hevc", "vp9"].includes(codec) || !hasMediaSource() || previewIndex == null) return;
+async function ensureDynamicBlockOverlay(codec, requestFrameIndex, width, height, expectedCacheKey, windowId = null) {
+  if (!["h264", "hevc", "vp9"].includes(codec) || !hasMediaSource() || requestFrameIndex == null) return;
   if (state.health?.blockInspectionCodecs?.[codec] === false) return;
-  const key = dynamicBlockCacheKey(codec, previewIndex);
+  const key = dynamicBlockCacheKey(codec, requestFrameIndex, windowId);
   const existing = state.dynamicBlocks.get(key);
   if (existing && (existing.status === "loading" || existing.status === "ready" || existing.status === "error")) {
     return;
@@ -1807,7 +1979,10 @@ async function ensureDynamicBlockOverlay(codec, previewIndex, width, height, exp
   state.dynamicBlocks.set(key, { status: "loading" });
   const controller = replaceController("block-inspect");
   try {
-    const query = mediaFetchUrl(`/api/block-inspect?frame=${previewIndex}&codec=${encodeURIComponent(codec)}&width=${width}&height=${height}`);
+    const query = mediaFetchUrl(
+      `/api/block-inspect?frame=${requestFrameIndex}&codec=${encodeURIComponent(codec)}&width=${width}&height=${height}`,
+      { windowId },
+    );
     const response = await fetch(query, {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
@@ -1839,11 +2014,26 @@ async function ensureDynamicBlockOverlay(codec, previewIndex, width, height, exp
 
 function picturePreviewTarget() {
   const frameId = state.selectedFrameId;
+  const { frame, windowId, localFrameIndex } = frameMediaLocation(frameId);
+  const windowLoaded = frame?.windowLoaded !== false;
   const referenceState = referenceStateFor(frameId);
   const picture = referenceState?.picture;
-  return { frameId, referenceState, picture,
-    cacheKey: picture?.obuId != null ? `picture:${picture.obuId}` : frameId,
-    previewIndex: picture ? picture.previewIndex !== undefined ? picture.previewIndex : picture.previewFrameId : referenceState?.obuId != null ? null : frameId,
+  const resolvedPreviewIndex = referenceState?.displayPreviewIndex != null
+    ? referenceState.displayPreviewIndex
+    : picture
+      ? (picture.previewIndex !== undefined ? picture.previewIndex : picture.previewFrameId)
+      : (referenceState?.obuId != null ? null : frameId);
+  const requestFrameIndex = (state.mediaSessionId && windowId && localFrameIndex !== null)
+    ? localFrameIndex
+    : resolvedPreviewIndex;
+  const baseCacheKey = referenceState?.summary?.showExistingFrame
+    ? `show-existing:${frameId}:${resolvedPreviewIndex}`
+    : (picture?.obuId != null ? `picture:${picture.obuId}` : frameId);
+  const cacheKey = windowId ? `${windowId}:${baseCacheKey}` : baseCacheKey;
+  return { frameId, referenceState, picture, windowId, windowLoaded,
+    cacheKey,
+    previewIndex: resolvedPreviewIndex,
+    requestFrameIndex,
     label: picture ? `${pictureLabel(picture)} · Header OBU ${picture.obuId ?? "?"}` : `Frame ${frameId}` };
 }
 
@@ -1988,22 +2178,60 @@ function byteClasses(index, obu, node) {
   return classes.join(" ");
 }
 
-function renderHex(obu, node) {
-  if (!state.bytes) {
-    return `<div class="preview-error">Hex dump unavailable in large-file streaming mode<br><small>Switch to Frame Preview, Structure Overview, or Frame Table to inspect this stream.</small></div>`;
+function decodeBase64ToUint8Array(base64) {
+  if (!base64) return new Uint8Array(0);
+  const binary = atob(base64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+async function loadSessionBytes(cacheKey, windowId, start, length) {
+  if (!state.mediaSessionId) return;
+  const existing = state.sessionBytesCache.get(cacheKey);
+  if (existing && (existing.status === "loading" || existing.status === "ready")) return;
+  state.sessionBytesCache.set(cacheKey, { status: "loading" });
+  const controller = replaceController("session-bytes");
+  try {
+    const query = mediaFetchUrl(`/api/session-bytes?start=${start}&length=${length}`, { windowId });
+    const response = await fetch(query, { signal: controller.signal });
+    if (!response.ok) {
+      const failure = await response.json().catch(() => ({ error: response.statusText }));
+      throw new Error(failure.error ?? `HTTP ${response.status}`);
+    }
+    const payload = await response.json();
+    if (state.controllers.get("session-bytes") !== controller) return;
+    state.sessionBytesCache.set(cacheKey, {
+      status: "ready",
+      start: payload.start,
+      totalSize: payload.totalSize,
+      bytes: decodeBase64ToUint8Array(payload.bytesBase64),
+    });
+  } catch (error) {
+    if (state.controllers.get("session-bytes") !== controller) return;
+    if (error.name === "AbortError") state.sessionBytesCache.delete(cacheKey);
+    else state.sessionBytesCache.set(cacheKey, { status: "error", message: error.message });
+  } finally {
+    if (state.controllers.get("session-bytes") === controller) state.controllers.delete("session-bytes");
   }
-  const focusStart = Math.max(0, obu.byteRange.start - 16);
-  const focusEnd = Math.min(state.bytes.length, obu.byteRange.start + obu.byteRange.length + 16);
-  const rowStart = Math.floor(focusStart / 16) * 16;
-  const rowEnd = Math.ceil(focusEnd / 16) * 16;
+  if (state.view === "hex") {
+    const obu = selectedObu();
+    if (obu) {
+      elements.viewportContent.innerHTML = renderHex(obu, selectedNode());
+      applyDataStyles(elements.viewportContent);
+    }
+  }
+}
+
+function renderHexRows(readByte, totalLength, rowStart, rowEnd, obu, node, truncatedNotice = "") {
   const rows = [];
   for (let offset = rowStart; offset < rowEnd; offset += 16) {
     const cells = [];
     let ascii = "";
     for (let column = 0; column < 16; column += 1) {
       const index = offset + column;
-      if (index < state.bytes.length) {
-        const byte = state.bytes[index];
+      const byte = index < totalLength ? readByte(index) : null;
+      if (byte !== null && byte !== undefined) {
         cells.push(`<span class="${byteClasses(index, obu, node)}">${byte.toString(16).padStart(2, "0")}</span>`);
         ascii += byte >= 32 && byte <= 126 ? String.fromCharCode(byte) : ".";
       } else {
@@ -2013,7 +2241,54 @@ function renderHex(obu, node) {
     }
     rows.push(`<div class="hex-row"><span class="hex-offset">${offset.toString(16).padStart(8, "0")}</span>${cells.join("")}<span class="hex-ascii">${escapeHtml(ascii)}</span></div>`);
   }
-  return `<div class="hex-view">${rows.join("")}</div>`;
+  return `<div class="hex-view">${rows.join("")}${truncatedNotice}</div>`;
+}
+
+function renderHex(obu, node) {
+  const maxHexSpan = 16 * 1024;
+  const focusStart = Math.max(0, obu.byteRange.start - 16);
+  const fullEnd = obu.byteRange.start + obu.byteRange.length + 16;
+  const cappedEnd = Math.min(fullEnd, focusStart + maxHexSpan);
+  const truncatedNotice = fullEnd > cappedEnd
+    ? `<p class="metric-note">Showing first ${formatBytes(cappedEnd - focusStart)} of ${formatBytes(obu.byteRange.length)} for responsive inspection.</p>`
+    : "";
+
+  if (state.bytes) {
+    const focusEnd = Math.min(state.bytes.length, cappedEnd);
+    const rowStart = Math.floor(focusStart / 16) * 16;
+    const rowEnd = Math.ceil(focusEnd / 16) * 16;
+    return renderHexRows((idx) => state.bytes[idx], state.bytes.length, rowStart, rowEnd, obu, node, truncatedNotice);
+  }
+  if (!state.mediaSessionId) {
+    return `<div class="preview-error">Hex dump unavailable<br><small>Load a media file to inspect raw bitstream bytes.</small></div>`;
+  }
+  const frameLoc = obu.frameId != null ? frameMediaLocation(obu.frameId) : { windowId: null };
+  const windowId = obu.windowId ?? frameLoc.windowId ?? "w0";
+  const rowStart = Math.floor(focusStart / 16) * 16;
+  const rowEnd = Math.ceil(cappedEnd / 16) * 16;
+  const length = Math.max(16, rowEnd - rowStart);
+  const cacheKey = `${windowId}:${rowStart}:${length}`;
+  const cached = state.sessionBytesCache.get(cacheKey);
+  if (cached?.status === "ready") {
+    const actualEnd = Math.min(rowEnd, Math.ceil((cached.start + cached.bytes.length) / 16) * 16);
+    return renderHexRows(
+      (idx) => {
+        const rel = idx - cached.start;
+        return rel >= 0 && rel < cached.bytes.length ? cached.bytes[rel] : null;
+      },
+      cached.totalSize,
+      rowStart,
+      Math.max(rowStart + 16, actualEnd),
+      obu,
+      node,
+      truncatedNotice,
+    );
+  }
+  if (cached?.status === "error") {
+    return `<div class="preview-error">Failed to load byte slice<br><small>${escapeHtml(cached.message)}</small></div>`;
+  }
+  void loadSessionBytes(cacheKey, windowId, rowStart, length);
+  return `<div class="preview-loading"><span class="spinner"></span><p>Loading bitstream bytes (${formatBytes(length)})…</p></div>`;
 }
 
 function renderFrameStatisticsSummary(statistics) {
@@ -2876,8 +3151,15 @@ function renderViewport(obu, node) {
   } else if (state.view === "compare") {
     renderComparison();
   } else {
+    const selectedFrame = state.selectedFrameId !== null
+      ? state.report?.frames?.find((candidate) => candidate.frameId === state.selectedFrameId)
+      : null;
     elements.viewportContent.innerHTML = state.view === "hex"
-      ? obu ? renderHex(obu, node) : `<div class="panel-empty"><p>Select OBU to inspect bytes</p></div>`
+      ? obu
+        ? renderHex(obu, node)
+        : selectedFrame?.windowLoaded === false && state.mediaSessionId
+          ? `<div class="preview-loading"><span class="spinner"></span><p>Decoding 30-frame window around Frame ${selectedFrame.frameId}…</p></div>`
+          : `<div class="panel-empty"><p>Select OBU to inspect bytes</p></div>`
       : renderOverview(obu);
     applyDataStyles(elements.viewportContent);
   }
@@ -2969,8 +3251,8 @@ function comparisonEnvelope(reference, candidate) {
 }
 
 async function renderComparison() {
-  if (!state.bytes) {
-    elements.viewportContent.innerHTML = `<div class="preview-error">Frame comparison is only available for files up to 128 MB</div>`;
+  if (!hasMediaSource()) {
+    elements.viewportContent.innerHTML = `<div class="preview-error">Load a media stream first to compare frames</div>`;
     return;
   }
   if (!state.comparison) {
@@ -3012,12 +3294,34 @@ async function renderComparison() {
   state.comparisonMetrics.set(frameId, { status: "loading" });
   const controller = replaceController("compare");
   try {
-    const response = await fetch(`/api/compare-frame?frame=${frameId}`, {
-      method: "POST",
-      headers: { "content-type": "application/octet-stream" },
-      body: comparisonEnvelope(state.bytes, state.comparison.bytes),
-      signal: controller.signal,
-    });
+    let response;
+    if (state.mediaSessionId || state.comparison.sessionId) {
+      const loc = frameMediaLocation(frameId);
+      const useWindow = Boolean(state.mediaSessionId && loc.windowId && loc.localFrameIndex !== null);
+      const refLocal = useWindow ? loc.localFrameIndex : frameId;
+      let compareUrl = `/api/compare-frame?frame=${frameId}&localFrame=${refLocal}&candidateFrame=${frameId}`;
+      if (state.mediaSessionId) {
+        compareUrl += `&session=${encodeURIComponent(state.mediaSessionId)}`;
+        if (useWindow) compareUrl += `&window=${encodeURIComponent(loc.windowId)}`;
+        else compareUrl += "&source=full";
+      }
+      if (state.comparison.sessionId) {
+        compareUrl += `&candidateSession=${encodeURIComponent(state.comparison.sessionId)}&candidateSource=full`;
+      }
+      response = await fetch(compareUrl, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: state.comparison.sessionId ? "" : state.comparison.bytes,
+        signal: controller.signal,
+      });
+    } else {
+      response = await fetch(`/api/compare-frame?frame=${frameId}`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: comparisonEnvelope(state.bytes, state.comparison.bytes),
+        signal: controller.signal,
+      });
+    }
     if (!response.ok) {
       const failure = await response.json().catch(() => ({ error: response.statusText }));
       throw new Error(failure.error ?? `HTTP ${response.status}`);
@@ -3036,19 +3340,38 @@ async function loadComparisonPreviews(frameId) {
   state.comparisonPreviews.set(frameId, { status: "loading" });
   const controller = replaceController("compare-preview");
   try {
-    const decode = async (bytes) => {
-      const response = await fetch(`/api/preview?frame=${frameId}`, {
+    const decodeSource = async ({ bytes = null, sessionId = null, windowId = null, localFrame = frameId, preferFull = false }) => {
+      let url = `/api/preview?frame=${localFrame}`;
+      if (sessionId) {
+        url += `&session=${encodeURIComponent(sessionId)}`;
+        if (windowId) url += `&window=${encodeURIComponent(windowId)}`;
+        else if (preferFull) url += "&source=full";
+      }
+      const response = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
-        body: bytes,
+        body: sessionId ? "" : bytes,
         signal: controller.signal,
       });
       if (!response.ok) throw new Error(`preview HTTP ${response.status}`);
       return URL.createObjectURL(await response.blob());
     };
+    const loc = frameMediaLocation(frameId);
+    const useRefWindow = Boolean(state.mediaSessionId && loc.windowId && loc.localFrameIndex !== null);
     const [referenceUrl, candidateUrl] = await Promise.all([
-      decode(state.bytes),
-      decode(state.comparison.bytes),
+      decodeSource({
+        bytes: state.bytes,
+        sessionId: state.mediaSessionId,
+        windowId: useRefWindow ? loc.windowId : null,
+        localFrame: useRefWindow ? loc.localFrameIndex : frameId,
+        preferFull: Boolean(state.mediaSessionId && !useRefWindow),
+      }),
+      decodeSource({
+        bytes: state.comparison.bytes,
+        sessionId: state.comparison.sessionId ?? null,
+        localFrame: frameId,
+        preferFull: Boolean(state.comparison.sessionId),
+      }),
     ]);
     state.comparisonPreviews.set(frameId, { status: "ready", referenceUrl, candidateUrl });
   } catch (error) {
@@ -3113,7 +3436,7 @@ function renderBlockStatisticsPanel(statistics, motionLegend = "") {
 
 async function renderFramePreview() {
   const target = picturePreviewTarget();
-  const { frameId, cacheKey, previewIndex } = target;
+  const { frameId, cacheKey, previewIndex, windowId, windowLoaded, requestFrameIndex } = target;
   const codec = reportCodec(state.report);
   releaseBlockRenderer();
   if (frameId === null) {
@@ -3121,7 +3444,13 @@ async function renderFramePreview() {
     return;
   }
   const pictureControls = pictureControlsMarkup(target);
-  if (previewIndex == null) {
+  if (!windowLoaded && state.mediaSessionId) {
+    elements.viewportContent.innerHTML = `${pictureControls}<div class="preview-loading"><span class="spinner"></span><p>Decoding 30-frame window around Frame ${frameId}…</p></div>`;
+    bindPictureControl();
+    void ensureFrameWindowLoaded(frameId);
+    return;
+  }
+  if (previewIndex == null || requestFrameIndex == null) {
     elements.viewportContent.innerHTML = `${pictureControls}<div class="preview-error">Preview unavailable for this picture.<br><small>No mapped display event is available; direct hidden-picture decoding is not supported yet.</small></div>`;
     bindPictureControl();
     return;
@@ -3134,8 +3463,10 @@ async function renderFramePreview() {
   if (cached?.status === "ready") {
     const frame = state.report.frames.find(({ frameId: id }) => id === frameId);
     const displaySummary = target.picture?.summary ?? displayedFrameSummary(state.report, frame);
-    const width = displaySummary.frameWidth ?? state.report.container?.width ?? 1;
-    const height = displaySummary.frameHeight ?? state.report.container?.height ?? 1;
+    const width = (Number.isInteger(frameOverlay?.width) && frameOverlay.width > 0 ? frameOverlay.width : null)
+      ?? displaySummary.frameWidth ?? state.report.container?.width ?? 1;
+    const height = (Number.isInteger(frameOverlay?.height) && frameOverlay.height > 0 ? frameOverlay.height : null)
+      ?? displaySummary.frameHeight ?? state.report.container?.height ?? 1;
 
     let sbSize = 64;
     let cuLabel = "SB";
@@ -3244,10 +3575,10 @@ async function renderFramePreview() {
 
     const frameOverlayData = frameOverlay;
     const qpMax = frameOverlayData?.qpMax ?? (codec === "h264" || codec === "hevc" ? 51 : 255);
-    const dynamicKey = dynamicBlockCacheKey(codec, previewIndex);
+    const dynamicKey = dynamicBlockCacheKey(codec, requestFrameIndex, windowId);
     const dynamicEntry = codec !== "av1" ? state.dynamicBlocks.get(dynamicKey) : null;
     if (!hasBlocks && codec !== "av1" && !dynamicEntry) {
-      void ensureDynamicBlockOverlay(codec, previewIndex, width, height, cacheKey);
+      void ensureDynamicBlockOverlay(codec, requestFrameIndex, width, height, cacheKey, windowId);
     }
 
     const layerOption = (value, label) => {
@@ -3403,7 +3734,7 @@ async function renderFramePreview() {
     lumaDetails.addEventListener("toggle", () => {
       if (lumaDetails.open && !lumaDetails.dataset.loaded) {
         lumaDetails.dataset.loaded = "true";
-        renderLumaStats(previewIndex);
+        renderLumaStats(previewIndex, { windowId, requestFrameIndex });
       }
     });
     return;
@@ -3419,9 +3750,12 @@ async function renderFramePreview() {
   state.previews.set(activeCacheKey, { status: "loading" });
   const controller = replaceController("preview");
   try {
-    const queryUrl = mediaFetchUrl(useFfmpegMv
-      ? `/api/preview?frame=${previewIndex}&overlay=mv`
-      : `/api/preview?frame=${previewIndex}`);
+    const queryUrl = mediaFetchUrl(
+      useFfmpegMv
+        ? `/api/preview?frame=${requestFrameIndex}&overlay=mv`
+        : `/api/preview?frame=${requestFrameIndex}`,
+      { windowId },
+    );
     const response = await fetch(queryUrl, {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
@@ -3764,7 +4098,7 @@ function updateBlockHighlight(canvas, width, height) {
   canvas.parentElement.append(highlight);
 }
 
-async function renderLumaStats(frameId) {
+async function renderLumaStats(frameId, { windowId = null, requestFrameIndex = frameId } = {}) {
   const root = elements.viewportContent.querySelector("#luma-details");
   if (!root) return;
   const record = state.frameStats.get(frameId);
@@ -3773,7 +4107,7 @@ async function renderLumaStats(frameId) {
     state.frameStats.set(frameId, { status: "loading" });
     const controller = replaceController("luma");
     try {
-      const response = await fetch(mediaFetchUrl(`/api/frame-stats?frame=${frameId}`), {
+      const response = await fetch(mediaFetchUrl(`/api/frame-stats?frame=${requestFrameIndex}`, { windowId }), {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
         body: mediaFetchBody(),
@@ -3796,7 +4130,7 @@ async function renderLumaStats(frameId) {
     if (state.view === "frame" && picturePreviewTarget().previewIndex === frameId) {
       const currentRoot = elements.viewportContent.querySelector("#luma-details");
       currentRoot?.querySelector(".luma-loading")?.remove();
-      if (currentRoot?.open) renderLumaStats(frameId);
+      if (currentRoot?.open) renderLumaStats(frameId, { windowId, requestFrameIndex });
       else if (currentRoot) delete currentRoot.dataset.loaded;
     }
     return;
@@ -4685,11 +5019,11 @@ elements.csvButton.addEventListener("click", () => {
 elements.pngButton.addEventListener("click", async () => {
   if (state.selectedFrameId === null) return;
   const target = picturePreviewTarget();
-  if (target.previewIndex == null) { showToast("PNG export unavailable for this picture"); return; }
+  if (target.requestFrameIndex == null) { showToast("PNG export unavailable for this picture"); return; }
   const stem = state.file?.name?.replace(/\.[^.]+$/, "") || "frame";
   elements.pngButton.disabled = true;
   try {
-    const response = await fetch(mediaFetchUrl(`/api/preview?frame=${target.previewIndex}`), {
+    const response = await fetch(mediaFetchUrl(`/api/preview?frame=${target.requestFrameIndex}`, { windowId: target.windowId }), {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: mediaFetchBody(),
@@ -4831,33 +5165,57 @@ elements.compareInput.addEventListener("change", async () => {
   const [file] = elements.compareInput.files;
   elements.compareInput.value = "";
   if (!file || !state.report) return;
-  if (file.size > 128 * 1024 * 1024) {
-    showToast("Comparison stream exceeds the 128 MiB GUI limit");
-    return;
+  const inlineLimit = state.health?.uploadLimitBytes ?? (128 * 1024 * 1024);
+  const useSessionUpload = file.size > inlineLimit || Boolean(state.mediaSessionId);
+  if (useSessionUpload) {
+    const streamLimit = state.health?.streamingIndexUploadLimitBytes;
+    if (Number.isSafeInteger(streamLimit) && file.size > streamLimit) {
+      showToast(`Comparison stream exceeds the streaming limit of ${formatBytes(streamLimit)}`);
+      return;
+    }
   }
   abortOperations("compare-analysis", "compare", "compare-preview");
   const controller = replaceController("compare-analysis");
   setBusy(true, file.name, "compare-analysis");
   try {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const response = await fetch(`/api/analyze?name=${encodeURIComponent(file.name)}`, {
-      method: "POST",
-      headers: { "content-type": "application/octet-stream" },
-      body: bytes,
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      const failure = await response.json().catch(() => ({ error: response.statusText }));
-      throw apiError(response, failure);
-    }
-    const report = await response.json();
-    if (state.controllers.get("compare-analysis") !== controller) return;
-    if (report.summary.frameCount === 0) throw new Error("Comparison stream has no decodable frames");
-    const primary = state.report.container;
-    const candidate = report.container;
-    if (primary?.width && candidate?.width &&
-        (primary.width !== candidate.width || primary.height !== candidate.height)) {
-      throw new Error(`Dimensions differ: ${primary.width}×${primary.height} vs ${candidate.width}×${candidate.height}`);
+    let bytes = null;
+    let sessionId = null;
+    let report = null;
+    if (useSessionUpload) {
+      const response = await fetch(`/api/session-upload?name=${encodeURIComponent(file.name)}`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: file,
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const failure = await response.json().catch(() => ({ error: response.statusText }));
+        throw apiError(response, failure);
+      }
+      const uploaded = await response.json();
+      if (state.controllers.get("compare-analysis") !== controller) return;
+      sessionId = uploaded.sessionId;
+    } else {
+      bytes = new Uint8Array(await file.arrayBuffer());
+      const response = await fetch(`/api/analyze?name=${encodeURIComponent(file.name)}`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: bytes,
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const failure = await response.json().catch(() => ({ error: response.statusText }));
+        throw apiError(response, failure);
+      }
+      report = await response.json();
+      if (state.controllers.get("compare-analysis") !== controller) return;
+      if (report.summary.frameCount === 0) throw new Error("Comparison stream has no decodable frames");
+      const primary = state.report.container;
+      const candidate = report.container;
+      if (primary?.width && candidate?.width &&
+          (primary.width !== candidate.width || primary.height !== candidate.height)) {
+        throw new Error(`Dimensions differ: ${primary.width}×${primary.height} vs ${candidate.width}×${candidate.height}`);
+      }
     }
     for (const preview of state.comparisonPreviews.values()) {
       if (preview.status === "ready") {
@@ -4866,7 +5224,7 @@ elements.compareInput.addEventListener("change", async () => {
       }
     }
     state.comparisonPreviews.clear();
-    state.comparison = { file, bytes, report };
+    state.comparison = { file, bytes, sessionId, report };
     state.comparisonMetrics.clear();
     state.view = "compare";
     renderSelection();

@@ -27,11 +27,37 @@ flat in vec2 v_size;
 uniform float u_borders;
 out vec4 out_color;
 void main() {
-  vec2 pixel = min(v_local, v_size - v_local) / max(fwidth(v_local), vec2(0.00001));
-  float edge = min(pixel.x, pixel.y) / max(u_borders, 1.0);
-  if (u_borders > 0.0 && edge < 1.65) {
-    out_color = edge < 0.65 ? vec4(0.02, 0.04, 0.06, 1.0) : vec4(0.92, 0.97, 1.0, 1.0);
-  } else { out_color = v_color; }
+  if (u_borders > 0.0) {
+    vec2 fw = max(fwidth(v_local), vec2(0.00001));
+    float scale = max(u_borders, 1.0);
+    vec2 pxSize = v_size / (fw * scale);
+    float minDim = min(pxSize.x, pxSize.y);
+    vec2 edgeAll = min(v_local, v_size - v_local) / (fw * scale);
+    float edge = min(edgeAll.x, edgeAll.y);
+    if (minDim >= 10.0) {
+      if (edge < 1.05) {
+        vec4 borderColor = edge < 0.45 ? vec4(0.02, 0.05, 0.08, 0.85) : vec4(0.95, 0.98, 1.0, 0.92);
+        out_color = mix(v_color, borderColor, borderColor.a);
+        return;
+      }
+    } else if (minDim >= 4.0) {
+      if (edge < 0.58) {
+        vec4 borderColor = vec4(0.95, 0.98, 1.0, 0.80);
+        out_color = mix(v_color, borderColor, borderColor.a);
+        return;
+      }
+    } else {
+      vec2 topLeft = v_local / (fw * scale);
+      float tlEdge = min(topLeft.x, topLeft.y);
+      if (tlEdge < 0.55) {
+        float alpha = clamp((minDim - 1.0) / 3.0, 0.28, 0.65);
+        vec4 borderColor = vec4(0.95, 0.98, 1.0, alpha);
+        out_color = mix(v_color, borderColor, borderColor.a);
+        return;
+      }
+    }
+  }
+  out_color = v_color;
 }`;
 
 const VECTOR_VERTEX_SHADER = `#version 300 es
@@ -323,11 +349,19 @@ export class CanvasBlockOverlayRenderer {
       ctx.fillStyle = `rgba(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)},${a})`;
       ctx.fillRect(block.x, block.y, block.width, block.height);
       if (layer !== "none" && (showBorders || layer === "partition")) {
-        const inset = Math.min(pixel * 1.5, block.width / 2, block.height / 2);
-        for (const [color, width] of [["#050a0f", 3], ["#ebf7ff", 1]]) {
-          ctx.strokeStyle = color;
-          ctx.lineWidth = width * pixel;
+        const minCss = Math.min(block.width, block.height) / Math.max(pixel, 0.0001);
+        if (minCss >= 6) {
+          const inset = Math.min(pixel * 0.75, block.width / 2, block.height / 2);
+          ctx.strokeStyle = "rgba(5,12,20,0.75)";
+          ctx.lineWidth = 1.6 * pixel;
           ctx.strokeRect(block.x + inset, block.y + inset, Math.max(0, block.width - inset * 2), Math.max(0, block.height - inset * 2));
+          ctx.strokeStyle = "rgba(242,250,255,0.9)";
+          ctx.lineWidth = 0.85 * pixel;
+          ctx.strokeRect(block.x + inset, block.y + inset, Math.max(0, block.width - inset * 2), Math.max(0, block.height - inset * 2));
+        } else {
+          ctx.strokeStyle = minCss >= 3 ? "rgba(242,250,255,0.75)" : "rgba(242,250,255,0.45)";
+          ctx.lineWidth = 0.75 * pixel;
+          ctx.strokeRect(block.x, block.y, block.width, block.height);
         }
       }
     }

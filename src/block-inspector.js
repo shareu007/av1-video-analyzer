@@ -143,6 +143,7 @@ export async function inspectFrameBlocks(
     width = null,
     height = null,
     ffmpegPath = "ffmpeg",
+    h264InspectorPath = null,
     ffBlockInspectorPath = null,
     hevcInspectorPath = null,
     vp9InspectorPath = null,
@@ -171,6 +172,47 @@ export async function inspectFrameBlocks(
     const remuxFrameLimit = String(frameIndex + 64);
 
     if (normalizedCodec === "h264" || normalizedCodec === "avc") {
+      if (h264InspectorPath) {
+        try {
+          let annexbPath = inputPath;
+          if (inputFormat !== InputFormat.H264_ANNEXB) {
+            annexbPath = path.join(tempDir, "stream.h264");
+            const args = [
+              "-hide_banner", "-loglevel", "error", "-y",
+              "-i", inputPath,
+              "-map", "0:V:0",
+              "-c:v", "copy",
+              "-frames:v", remuxFrameLimit,
+              ...(inputFormat === InputFormat.MPEGTS ? [] : ["-bsf:v", "h264_mp4toannexb"]),
+              "-f", "h264",
+              annexbPath,
+            ];
+            try {
+              await runFfmpegRemux(ffmpegPath, args, { timeoutMs, signal });
+            } catch {
+              await runFfmpegRemux(ffmpegPath, [
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-i", inputPath,
+                "-map", "0:V:0",
+                "-c:v", "copy",
+                "-frames:v", remuxFrameLimit,
+                "-f", "h264",
+                annexbPath,
+              ], { timeoutMs, signal });
+            }
+          }
+          const result = await runBinaryJson(h264InspectorPath, [annexbPath, String(frameIndex)], {
+            timeoutMs,
+            signal,
+          });
+          if (Array.isArray(result.blocks) && result.blocks.length > 0) {
+            return result;
+          }
+        } catch (ohErr) {
+          if (signal?.aborted) throw ohErr;
+          // Fall through to FFmpeg libavcodec inspector for 10-bit / 4:2:2 / 4:4:4 / interlaced H.264
+        }
+      }
       if (ffBlockInspectorPath) {
         try {
           const result = await runBinaryJson(
@@ -240,12 +282,13 @@ export async function inspectFrameBlocks(
       let ivfPath = inputPath;
       if (inputFormat !== InputFormat.IVF) {
         ivfPath = path.join(tempDir, "stream.ivf");
+        const vp9RemuxLimit = String(Math.max(frameIndex + 128, Math.ceil(frameIndex * 1.25) + 64));
         await runFfmpegRemux(ffmpegPath, [
           "-hide_banner", "-loglevel", "error", "-y",
           "-i", inputPath,
           "-map", "0:V:0",
           "-c:v", "copy",
-          "-frames:v", remuxFrameLimit,
+          "-frames:v", vp9RemuxLimit,
           "-f", "ivf",
           ivfPath,
         ], { timeoutMs, signal });

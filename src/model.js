@@ -2,7 +2,7 @@ import { analyzeFrameStatistics } from "./frame-statistics.js";
 
 export const SCHEMA_VERSION = 1;
 export const PARSER_NAME = "ova-structural-parser";
-export const PARSER_VERSION = "0.3.1";
+export const PARSER_VERSION = "0.3.2";
 export const IMPLEMENTATION = "open-video-analyzer-node-reference";
 
 export const InputFormat = Object.freeze({

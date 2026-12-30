@@ -8,6 +8,11 @@
  * ZERO/NEW, Skip), 1/8-pel single & compound motion vectors, TX sizes,
  * segment IDs, and per-block QIndex values as JSON on stdout.
  *
+ * Properly unpacks VP9 Annex-B superframes and snapshots per-DPB-buffer
+ * coding blocks so `show_existing_frame` frames emit the exact coding
+ * blocks of the displayed reference buffer rather than stale previous-frame
+ * mode info.
+ *
  * Usage:
  *   ova_vp9_inspector <ivf_path> <frame_index>
  */
@@ -26,6 +31,8 @@
 #include "vp9/common/vp9_common_data.h"
 #include "vp9/common/vp9_onyxc_int.h"
 #include "vp9/common/vp9_quant_common.h"
+
+#define OVA_VP9_MAX_FB_SLOTS 32
 
 static uint32_t read_u32_le(const uint8_t *p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -74,6 +81,22 @@ static const char *vp9_partition_label(int w, int h) {
   return "split";
 }
 
+/*
+ * Map VP9 logical reference frame to the analyzer's unified reference IDs
+ * matching REFERENCE_NAMES = ["LAST", "LAST2", "LAST3", "GOLDEN", "BWDREF", "ALTREF2", "ALTREF"]:
+ *   LAST_FRAME   -> 1 (LAST)
+ *   GOLDEN_FRAME -> 4 (GOLDEN)
+ *   ALTREF_FRAME -> 7 (ALTREF)
+ */
+static int map_vp9_reference_id(MV_REFERENCE_FRAME ref) {
+  switch (ref) {
+    case LAST_FRAME:   return 1;
+    case GOLDEN_FRAME: return 4;
+    case ALTREF_FRAME: return 7;
+    default:           return 0;
+  }
+}
+
 typedef struct {
   int x;
   int y;
@@ -99,39 +122,42 @@ typedef struct {
   Vp9OutBlock *items;
   int count;
   int capacity;
-} Vp9OutList;
+  int width;
+  int height;
+  int base_qindex;
+  int any_mv;
+  const char *frame_type;
+  int valid;
+} Vp9FrameSnapshot;
 
-static int out_list_push(Vp9OutList *list, const Vp9OutBlock *b) {
-  if (list->count >= list->capacity) {
-    int cap = list->capacity ? list->capacity * 2 : 1024;
-    Vp9OutBlock *next = (Vp9OutBlock *)realloc(list->items, (size_t)cap * sizeof(Vp9OutBlock));
+static void snapshot_free(Vp9FrameSnapshot *snap) {
+  if (!snap) return;
+  free(snap->items);
+  memset(snap, 0, sizeof(*snap));
+}
+
+static int snapshot_push(Vp9FrameSnapshot *snap, const Vp9OutBlock *b) {
+  if (snap->count >= snap->capacity) {
+    int cap = snap->capacity ? snap->capacity * 2 : 1024;
+    Vp9OutBlock *next = (Vp9OutBlock *)realloc(snap->items, (size_t)cap * sizeof(Vp9OutBlock));
     if (!next) return 0;
-    list->items = next;
-    list->capacity = cap;
+    snap->items = next;
+    snap->capacity = cap;
   }
-  list->items[list->count++] = *b;
+  snap->items[snap->count++] = *b;
   return 1;
 }
 
-static int emit_clipped(Vp9OutList *list, Vp9OutBlock b, int frame_w, int frame_h) {
+static int emit_clipped(Vp9FrameSnapshot *snap, Vp9OutBlock b, int frame_w, int frame_h) {
   if (b.x >= frame_w || b.y >= frame_h) return 1;
   if (b.x + b.w > frame_w) b.w = frame_w - b.x;
   if (b.y + b.h > frame_h) b.h = frame_h - b.y;
   if (b.w <= 0 || b.h <= 0) return 1;
-  return out_list_push(list, &b);
+  return snapshot_push(snap, &b);
 }
 
-static int map_ref_slot(const VP9_COMMON *cm, MV_REFERENCE_FRAME ref) {
-  if (ref <= INTRA_FRAME) return 0;
-  int idx = ref - LAST_FRAME;
-  if (idx >= 0 && idx < REFS_PER_FRAME) {
-    int slot = cm->ref_frame_map[idx];
-    if (slot >= 0 && slot <= 7) return slot;
-  }
-  return (idx >= 0 && idx <= 7) ? idx : 0;
-}
-
-static int export_vp9_frame(const VP9_COMMON *cm, int frame_index) {
+static int capture_vp9_frame(const VP9_COMMON *cm, Vp9FrameSnapshot *out) {
+  snapshot_free(out);
   int frame_w = cm->width;
   int frame_h = cm->height;
   int mi_rows = cm->mi_rows;
@@ -144,8 +170,12 @@ static int export_vp9_frame(const VP9_COMMON *cm, int frame_index) {
   uint8_t *visited = (uint8_t *)calloc((size_t)(mi_rows * mi_cols), 1);
   if (!visited) return 0;
 
-  Vp9OutList blocks = {0};
-  int any_mv = 0;
+  out->width = frame_w;
+  out->height = frame_h;
+  out->base_qindex = cm->base_qindex;
+  out->frame_type = (cm->frame_type == KEY_FRAME) ? "KEY"
+    : (cm->intra_only ? "INTRA_ONLY" : "INTER");
+  out->any_mv = 0;
 
   for (int r = 0; r < mi_rows; r++) {
     for (int c = 0; c < mi_cols; c++) {
@@ -203,7 +233,8 @@ static int export_vp9_frame(const VP9_COMMON *cm, int frame_index) {
           b.w = bw;
           b.h = bh;
           b.partition = vp9_partition_label(bw, bh);
-          b.mode = is_skip ? "skip" : (is_inter ? "inter" : "intra");
+          /* Keep intra blocks as mode="intra" even when coeff skip=1 */
+          b.mode = (is_inter && is_skip) ? "skip" : (is_inter ? "inter" : "intra");
           b.skip = is_skip;
           b.tx_size = "4x4";
           b.segment_id = seg_id;
@@ -217,17 +248,17 @@ static int export_vp9_frame(const VP9_COMMON *cm, int frame_index) {
             b.inter_mode = vp9_inter_mode_label(sub_mode, is_comp);
             b.compound_type = is_comp ? "COMPOUND" : NULL;
             b.mv_count = is_comp ? 2 : 1;
-            b.refs[0] = map_ref_slot(cm, mi->ref_frame[0]);
+            b.refs[0] = map_vp9_reference_id(mi->ref_frame[0]);
             b.mv_x[0] = mi->bmi[bmi_idx].as_mv[0].as_mv.col;
             b.mv_y[0] = mi->bmi[bmi_idx].as_mv[0].as_mv.row;
             if (is_comp) {
-              b.refs[1] = map_ref_slot(cm, mi->ref_frame[1]);
+              b.refs[1] = map_vp9_reference_id(mi->ref_frame[1]);
               b.mv_x[1] = mi->bmi[bmi_idx].as_mv[1].as_mv.col;
               b.mv_y[1] = mi->bmi[bmi_idx].as_mv[1].as_mv.row;
             }
-            any_mv = 1;
+            out->any_mv = 1;
           }
-          if (!emit_clipped(&blocks, b, frame_w, frame_h)) goto fail;
+          if (!emit_clipped(out, b, frame_w, frame_h)) goto fail;
         }
       } else {
         int bw = mi_w * 8;
@@ -239,7 +270,7 @@ static int export_vp9_frame(const VP9_COMMON *cm, int frame_index) {
         b.w = bw;
         b.h = bh;
         b.partition = vp9_partition_label(bw, bh);
-        b.mode = is_skip ? "skip" : (is_inter ? "inter" : "intra");
+        b.mode = (is_inter && is_skip) ? "skip" : (is_inter ? "inter" : "intra");
         b.skip = is_skip;
         b.tx_size = tx_lbl;
         b.segment_id = seg_id;
@@ -252,32 +283,42 @@ static int export_vp9_frame(const VP9_COMMON *cm, int frame_index) {
           b.inter_mode = vp9_inter_mode_label(mi->mode, is_comp);
           b.compound_type = is_comp ? "COMPOUND" : NULL;
           b.mv_count = is_comp ? 2 : 1;
-          b.refs[0] = map_ref_slot(cm, mi->ref_frame[0]);
+          b.refs[0] = map_vp9_reference_id(mi->ref_frame[0]);
           b.mv_x[0] = mi->mv[0].as_mv.col;
           b.mv_y[0] = mi->mv[0].as_mv.row;
           if (is_comp) {
-            b.refs[1] = map_ref_slot(cm, mi->ref_frame[1]);
+            b.refs[1] = map_vp9_reference_id(mi->ref_frame[1]);
             b.mv_x[1] = mi->mv[1].as_mv.col;
             b.mv_y[1] = mi->mv[1].as_mv.row;
           }
-          any_mv = 1;
+          out->any_mv = 1;
         }
-        if (!emit_clipped(&blocks, b, frame_w, frame_h)) goto fail;
+        if (!emit_clipped(out, b, frame_w, frame_h)) goto fail;
       }
     }
   }
 
-  const char *ft = (cm->frame_type == KEY_FRAME) ? "KEY"
-    : (cm->intra_only ? "INTRA_ONLY" : "INTER");
+  free(visited);
+  out->valid = 1;
+  return 1;
+
+fail:
+  snapshot_free(out);
+  free(visited);
+  return 0;
+}
+
+static void emit_snapshot_json(const Vp9FrameSnapshot *snap, int frame_index, int show_existing) {
   printf("{\"codec\":\"vp9\",\"producer\":\"ova-vp9-libvpx\",\"frameIndex\":%d,", frame_index);
-  printf("\"width\":%d,\"height\":%d,\"frameType\":\"%s\",\"qpMax\":255,\"baseQp\":%d,",
-         frame_w, frame_h, ft, cm->base_qindex);
+  printf("\"width\":%d,\"height\":%d,\"frameType\":\"%s\",\"showExistingFrame\":%s,\"qpMax\":255,\"baseQp\":%d,",
+         snap->width, snap->height, snap->frame_type ? snap->frame_type : "INTER",
+         show_existing ? "true" : "false", snap->base_qindex);
   printf("\"features\":[\"partition\",\"mode\",\"qindex\"");
-  if (any_mv) printf(",\"motion-vector\"");
+  if (snap->any_mv) printf(",\"motion-vector\"");
   printf("],\"blocks\":[");
 
-  for (int i = 0; i < blocks.count; i++) {
-    const Vp9OutBlock *b = &blocks.items[i];
+  for (int i = 0; i < snap->count; i++) {
+    const Vp9OutBlock *b = &snap->items[i];
     if (i > 0) putchar(',');
     printf("{\"blockId\":%d,\"plane\":0,\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d,\"partition\":\"%s\",\"mode\":\"%s\",\"skip\":%s,\"segmentId\":%d,\"qindex\":%d,\"quantDelta\":%d",
            i, b->x, b->y, b->w, b->h, b->partition, b->mode, b->skip ? "true" : "false",
@@ -300,15 +341,50 @@ static int export_vp9_frame(const VP9_COMMON *cm, int frame_index) {
     putchar('}');
   }
   printf("]}\n");
+}
 
-  free(blocks.items);
-  free(visited);
+/*
+ * Unpack VP9 Annex-B superframe into up to 8 subframe slices so each hidden
+ * alt-ref and shown frame is decoded individually and can be snapshotted into
+ * its DPB buffer slot.
+ */
+static int split_vp9_superframe(
+  const uint8_t *data,
+  size_t data_sz,
+  const uint8_t *slices[8],
+  size_t slice_sizes[8]
+) {
+  if (data_sz == 0) return 0;
+  uint8_t marker = data[data_sz - 1];
+  if ((marker & 0xe0u) == 0xc0u) {
+    uint32_t frames = (marker & 0x07u) + 1u;
+    uint32_t mag = ((marker >> 3) & 0x03u) + 1u;
+    size_t index_sz = 2u + (size_t)frames * (size_t)mag;
+    if (data_sz >= index_sz && data[data_sz - index_sz] == marker) {
+      const uint8_t *p = data + data_sz - index_sz + 1;
+      size_t payload_limit = data_sz - index_sz;
+      size_t offset = 0;
+      int valid = 1;
+      for (uint32_t i = 0; i < frames; i++) {
+        size_t sz = 0;
+        for (uint32_t b = 0; b < mag; b++) {
+          sz |= ((size_t)p[b]) << (8u * b);
+        }
+        p += mag;
+        if (sz == 0 || offset + sz > payload_limit) {
+          valid = 0;
+          break;
+        }
+        slices[i] = data + offset;
+        slice_sizes[i] = sz;
+        offset += sz;
+      }
+      if (valid) return (int)frames;
+    }
+  }
+  slices[0] = data;
+  slice_sizes[0] = data_sz;
   return 1;
-
-fail:
-  free(blocks.items);
-  free(visited);
-  return 0;
 }
 
 int main(int argc, char **argv) {
@@ -347,6 +423,9 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  Vp9FrameSnapshot slot_cache[OVA_VP9_MAX_FB_SLOTS];
+  memset(slot_cache, 0, sizeof(slot_cache));
+
   uint8_t *frame_buf = NULL;
   size_t frame_cap = 0;
   int decoded_index = 0;
@@ -368,24 +447,56 @@ int main(int argc, char **argv) {
     }
     if (frame_size > 0 && fread(frame_buf, 1, frame_size, fh) != frame_size) break;
 
-    if (vpx_codec_decode(&codec, frame_buf, frame_size, NULL, 0) != VPX_CODEC_OK) {
-      fprintf(stderr, "VP9 decode error: %s\n", vpx_codec_error_detail(&codec));
-      continue;
-    }
+    const uint8_t *sub_ptrs[8];
+    size_t sub_sizes[8];
+    int sub_count = split_vp9_superframe(frame_buf, frame_size, sub_ptrs, sub_sizes);
 
-    vpx_codec_iter_t iter = NULL;
-    while (vpx_codec_get_frame(&codec, &iter) != NULL) {
-      if (decoded_index == target_frame) {
-        struct vpx_codec_alg_priv *priv = (struct vpx_codec_alg_priv *)codec.priv;
-        if (priv && priv->pbi) {
-          found = export_vp9_frame(&priv->pbi->common, target_frame);
-        }
-        break;
+    for (int s = 0; s < sub_count && !found; s++) {
+      if (vpx_codec_decode(&codec, sub_ptrs[s], (unsigned int)sub_sizes[s], NULL, 0) != VPX_CODEC_OK) {
+        fprintf(stderr, "VP9 decode error: %s\n", vpx_codec_error_detail(&codec));
+        continue;
       }
-      decoded_index++;
+
+      struct vpx_codec_alg_priv *priv = (struct vpx_codec_alg_priv *)codec.priv;
+      const VP9_COMMON *cm = (priv && priv->pbi) ? &priv->pbi->common : NULL;
+
+      /* Snapshot coded blocks into the active buffer pool slot whenever a real frame was decoded */
+      int fb_idx = (cm != NULL) ? cm->new_fb_idx : -1;
+      int is_show_existing = (cm != NULL) ? (cm->show_existing_frame ? 1 : 0) : 0;
+      if (cm && !is_show_existing && fb_idx >= 0 && fb_idx < OVA_VP9_MAX_FB_SLOTS) {
+        capture_vp9_frame(cm, &slot_cache[fb_idx]);
+      }
+
+      vpx_codec_iter_t iter = NULL;
+      while (vpx_codec_get_frame(&codec, &iter) != NULL) {
+        if (decoded_index == target_frame) {
+          if (cm) {
+            if (is_show_existing && fb_idx >= 0 && fb_idx < OVA_VP9_MAX_FB_SLOTS && slot_cache[fb_idx].valid) {
+              emit_snapshot_json(&slot_cache[fb_idx], target_frame, 1);
+              found = 1;
+            } else if (!is_show_existing && fb_idx >= 0 && fb_idx < OVA_VP9_MAX_FB_SLOTS && slot_cache[fb_idx].valid) {
+              emit_snapshot_json(&slot_cache[fb_idx], target_frame, 0);
+              found = 1;
+            } else {
+              Vp9FrameSnapshot tmp;
+              memset(&tmp, 0, sizeof(tmp));
+              if (capture_vp9_frame(cm, &tmp)) {
+                emit_snapshot_json(&tmp, target_frame, is_show_existing);
+                found = 1;
+              }
+              snapshot_free(&tmp);
+            }
+          }
+          break;
+        }
+        decoded_index++;
+      }
     }
   }
 
+  for (int i = 0; i < OVA_VP9_MAX_FB_SLOTS; i++) {
+    snapshot_free(&slot_cache[i]);
+  }
   free(frame_buf);
   vpx_codec_destroy(&codec);
   fclose(fh);

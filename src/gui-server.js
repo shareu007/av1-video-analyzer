@@ -12,7 +12,8 @@ import { Worker } from "node:worker_threads";
 import { analyzeMediaBuffer } from "./analyzer.js";
 import { inspectFrameBlocks } from "./block-inspector.js";
 import { validateBlockOverlayDocument } from "./block-overlay.js";
-import { Severity, diagnostic } from "./model.js";
+import { SCHEMA_VERSION, Severity, diagnostic } from "./model.js";
+import { probeMediaFilePackets } from "./media-probe.js";
 import {
   cleanupBlockOverlayStaging,
   listBlockOverlaySnapshots,
@@ -540,14 +541,289 @@ async function readFileBounded(filePath, maxBytes) {
   }
 }
 
+const LAZY_WINDOW_FRAMES = 30;
+const MAX_SESSION_BYTES_LENGTH = 64 * 1024;
+const MAX_WINDOW_GOP_LOOKBACK = 300;
+
+function parseTimeBaseSeconds(rawTimeBase) {
+  if (typeof rawTimeBase !== "string") return null;
+  const parts = rawTimeBase.split("/");
+  if (parts.length !== 2) return null;
+  const num = Number(parts[0]);
+  const den = Number(parts[1]);
+  if (!Number.isFinite(num) || !Number.isFinite(den) || num <= 0 || den <= 0) return null;
+  return num / den;
+}
+
+function normalizeProbePackets(probe) {
+  const stream = probe?.streams?.[0] ?? null;
+  const rawPackets = Array.isArray(probe?.packets) ? probe.packets : [];
+  const filtered = rawPackets.filter(
+    (pkt) => pkt.stream_index === undefined || !stream || pkt.stream_index === stream.index,
+  );
+  return {
+    stream,
+    timeBaseSeconds: parseTimeBaseSeconds(stream?.time_base),
+    packets: filtered.map((pkt, idx) => {
+      const pts = pkt.pts !== undefined && pkt.pts !== null ? Number(pkt.pts) : null;
+      const dts = pkt.dts !== undefined && pkt.dts !== null ? Number(pkt.dts) : null;
+      const duration = pkt.duration !== undefined && pkt.duration !== null ? Number(pkt.duration) : null;
+      const pos = pkt.pos !== undefined && pkt.pos !== null ? Number(pkt.pos) : -1;
+      const size = pkt.size !== undefined && pkt.size !== null ? Number(pkt.size) : 0;
+      return {
+        index: idx,
+        pts: Number.isFinite(pts) ? pts : null,
+        dts: Number.isFinite(dts) ? dts : null,
+        duration: Number.isFinite(duration) ? duration : null,
+        pos: Number.isSafeInteger(pos) && pos >= 0 ? pos : 0,
+        size: Number.isSafeInteger(size) && size >= 0 ? size : 0,
+        keyframe: String(pkt.flags ?? "").startsWith("K"),
+      };
+    }),
+  };
+}
+
+function appendLazyTimelinePlaceholders(report, probed) {
+  if (!report || !Array.isArray(report.frames) || !probed?.packets?.length) return report;
+  const loadedCount = report.frames.length;
+  for (let i = 0; i < loadedCount; i += 1) {
+    report.frames[i].windowLoaded = true;
+    report.frames[i].windowId = "w0";
+    report.frames[i].localFrameIndex = i;
+  }
+  for (const obu of report.obus ?? []) {
+    obu.windowId = "w0";
+  }
+  const totalPackets = probed.packets.length;
+  const width = report.container?.width ?? probed.stream?.width ?? report.frames[0]?.headerSummary?.frameWidth ?? null;
+  const height = report.container?.height ?? probed.stream?.height ?? report.frames[0]?.headerSummary?.frameHeight ?? null;
+  const codec = String(report.source?.codec ?? report.container?.codec ?? probed.stream?.codec_name ?? "").toLowerCase();
+  const keyTypeName = (codec === "h264" || codec === "hevc" || codec === "h265") ? "IDR" : "KEY_FRAME";
+  const interTypeName = (codec === "h264" || codec === "hevc" || codec === "h265") ? "P/B" : "INTER_FRAME";
+
+  if (totalPackets > loadedCount) {
+    for (let i = loadedCount; i < totalPackets; i += 1) {
+      const pkt = probed.packets[i];
+      const ts = pkt.pts ?? pkt.dts ?? i;
+      report.frames.push({
+        schemaVersion: SCHEMA_VERSION,
+        frameId: i,
+        decodeIndex: i,
+        timestamp: String(ts),
+        pts: pkt.pts === null ? null : String(pkt.pts),
+        dts: pkt.dts === null ? null : String(pkt.dts),
+        duration: pkt.duration === null ? null : String(pkt.duration),
+        sampleRange: { start: pkt.pos, length: pkt.size },
+        payloadRange: { start: pkt.pos, length: pkt.size },
+        declaredSize: pkt.size,
+        complete: true,
+        keyframe: pkt.keyframe,
+        obuIds: [],
+        windowLoaded: false,
+        windowId: null,
+        localFrameIndex: null,
+        headerSummary: {
+          frameTypeName: pkt.keyframe ? keyTypeName : interTypeName,
+          frameWidth: width,
+          frameHeight: height,
+          showFrame: true,
+          showExistingFrame: false,
+        },
+      });
+    }
+    if (report.summary && typeof report.summary === "object") {
+      report.summary.frameCount = report.frames.length;
+    }
+  }
+  report.lazyWindow = {
+    enabled: totalPackets > loadedCount,
+    windowSize: LAZY_WINDOW_FRAMES,
+    totalFrames: report.frames.length,
+    loadedFrames: loadedCount,
+    loadedRanges: loadedCount > 0 ? [[0, loadedCount - 1]] : [],
+  };
+  return report;
+}
+
+async function readSessionByteSlice(filePath, start, length) {
+  const safeStart = Math.max(0, Math.floor(Number(start) || 0));
+  const safeLength = Math.max(1, Math.min(MAX_SESSION_BYTES_LENGTH, Math.floor(Number(length) || 4096)));
+  const handle = await open(filePath, "r");
+  try {
+    const info = await handle.stat();
+    const totalSize = info.size;
+    if (safeStart >= totalSize) {
+      return { start: safeStart, length: 0, totalSize, bytesBase64: "" };
+    }
+    const readLen = Math.min(safeLength, totalSize - safeStart);
+    const buffer = Buffer.allocUnsafe(readLen);
+    let offset = 0;
+    while (offset < readLen) {
+      const { bytesRead } = await handle.read(buffer, offset, readLen - offset, safeStart + offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    return {
+      start: safeStart,
+      length: offset,
+      totalSize,
+      bytesBase64: buffer.subarray(0, offset).toString("base64"),
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+function findMatchingGlobalStartFrame(packets, analyzedFrames, expectedKfIdx, targetFrame) {
+  if (!Array.isArray(packets) || packets.length === 0 || !Array.isArray(analyzedFrames) || analyzedFrames.length === 0) {
+    return expectedKfIdx;
+  }
+  const firstFrame = analyzedFrames[0];
+  const firstPts = firstFrame?.pts != null ? Number(firstFrame.pts) : null;
+  const firstDts = firstFrame?.dts != null ? Number(firstFrame.dts) : null;
+  const firstSize = Number(firstFrame?.declaredSize ?? 0);
+  const searchMin = Math.max(0, expectedKfIdx - 150);
+  const searchMax = Math.min(packets.length - 1, Math.max(targetFrame + 10, expectedKfIdx + 60));
+
+  // Prefer exact PTS match nearest to expectedKfIdx
+  if (Number.isFinite(firstPts)) {
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = searchMin; i <= searchMax; i += 1) {
+      if (packets[i].pts === firstPts) {
+        const dist = Math.abs(i - expectedKfIdx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+    }
+    if (bestIdx >= 0) return bestIdx;
+  }
+  if (Number.isFinite(firstDts)) {
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = searchMin; i <= searchMax; i += 1) {
+      if (packets[i].dts === firstDts) {
+        const dist = Math.abs(i - expectedKfIdx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+    }
+    if (bestIdx >= 0) return bestIdx;
+  }
+  // Fallback: match keyframe + size near expectedKfIdx
+  if (firstSize > 0) {
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = searchMin; i <= searchMax; i += 1) {
+      if (packets[i].keyframe && Math.abs(packets[i].size - firstSize) <= 16) {
+        const dist = Math.abs(i - expectedKfIdx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+    }
+    if (bestIdx >= 0) return bestIdx;
+  }
+  return expectedKfIdx;
+}
+
+async function extractSessionWindowClip(
+  session,
+  targetFrame,
+  count,
+  { ffmpegPath = "ffmpeg", signal = null } = {},
+) {
+  const packets = session.packets ?? [];
+  const totalFrames = packets.length;
+  const safeTarget = Math.max(0, Math.min(Math.max(0, totalFrames - 1), targetFrame));
+  const safeCount = Math.max(1, Math.min(60, count));
+
+  // Find nearest keyframe <= safeTarget (within MAX_WINDOW_GOP_LOOKBACK)
+  let kfIdx = safeTarget;
+  const minLookback = Math.max(0, safeTarget - MAX_WINDOW_GOP_LOOKBACK);
+  let foundKf = false;
+  for (let i = safeTarget; i >= minLookback; i -= 1) {
+    if (packets[i]?.keyframe) {
+      kfIdx = i;
+      foundKf = true;
+      break;
+    }
+  }
+  if (!foundKf) kfIdx = minLookback;
+
+  const firstTs = packets[0]?.dts ?? packets[0]?.pts ?? 0;
+  const kfTs = packets[kfIdx]?.dts ?? packets[kfIdx]?.pts ?? null;
+  const tb = session.timeBaseSeconds;
+  let seekSeconds = null;
+  if (kfIdx > 0 && tb && Number.isFinite(kfTs) && Number.isFinite(firstTs)) {
+    const rawSec = (kfTs - firstTs) * tb;
+    if (rawSec > 0.001) seekSeconds = rawSec;
+  }
+
+  const ext = safeMediaExtension(session.fileName);
+  const preferMp4 = ext === ".mp4" || ext === ".m4v" || ext === ".mov";
+  const targets = preferMp4
+    ? [
+      { ext: ".mkv", extra: [] },
+      { ext: ".mp4", extra: ["-movflags", "+faststart"] },
+    ]
+    : [{ ext: ".mkv", extra: [] }];
+
+  const countCandidates = [...new Set([safeCount, Math.min(safeCount, 15), Math.min(safeCount, 5), 1])];
+  const windowTag = `${safeTarget}-${Date.now().toString(36)}`;
+  for (const tryCount of countCandidates) {
+    const windowEnd = Math.min(Math.max(0, totalFrames - 1), safeTarget + tryCount - 1);
+    const frameCount = Math.max(tryCount, windowEnd - kfIdx + 1) + 4;
+    for (const target of targets) {
+      const clipPath = path.join(session.directory, `win-${windowTag}-${tryCount}${target.ext}`);
+      try {
+        const args = [
+          "-hide_banner", "-loglevel", "error", "-y",
+          ...(seekSeconds !== null ? ["-ss", seekSeconds.toFixed(4)] : []),
+          "-i", session.inputPath,
+          "-map", "0:V:0",
+          "-c:v", "copy",
+          "-copyts",
+          "-frames:v", String(frameCount),
+          ...target.extra,
+          clipPath,
+        ];
+        await runFfmpegCopyClip(ffmpegPath, args, { signal });
+        const info = await stat(clipPath);
+        if (info.size > 0 && info.size <= MAX_UPLOAD_BYTES) {
+          const clipBuffer = await readFile(clipPath);
+          return {
+            clipPath,
+            clipBuffer,
+            clipName: `window-${safeTarget}${target.ext}`,
+            expectedKfIdx: kfIdx,
+          };
+        }
+        await rm(clipPath, { force: true }).catch(() => {});
+        // Exceeded MAX_UPLOAD_BYTES; try smaller window count
+        break;
+      } catch (error) {
+        await rm(clipPath, { force: true }).catch(() => {});
+        if (signal?.aborted || error?.code === "ANALYSIS_CANCELLED") throw error;
+      }
+    }
+  }
+  throw new Error(`Failed to extract frame window starting at frame ${safeTarget}`);
+}
+
 async function extractLargeFileAnalysisClip(
   inputPath,
   directory,
-  { fileName = "upload.media", fileSize = 0, ffmpegPath = "ffmpeg", signal = null } = {},
+  { fileName = "upload.media", fileSize = 0, ffmpegPath = "ffmpeg", signal = null, frameLimitOverride = null } = {},
 ) {
   const ext = safeMediaExtension(fileName);
   const clipMaxBytes = Math.min(MAX_UPLOAD_BYTES, 96 * 1024 * 1024);
-  if (fileSize > 0 && fileSize <= clipMaxBytes) {
+  if (fileSize > 0 && fileSize <= clipMaxBytes && !frameLimitOverride) {
     return {
       clipBuffer: await readFile(inputPath),
       clipPath: inputPath,
@@ -564,7 +840,8 @@ async function extractLargeFileAnalysisClip(
     ]
     : [{ ext: ".mkv", extra: [] }];
 
-  for (const frameLimit of [300, 100, 30]) {
+  const limits = frameLimitOverride ? [frameLimitOverride] : [LAZY_WINDOW_FRAMES, 15];
+  for (const frameLimit of limits) {
     for (const target of targets) {
       const clipPath = path.join(directory, `clip-${frameLimit}${target.ext}`);
       try {
@@ -811,6 +1088,7 @@ export async function decodeFramePreview(
       : `select=eq(n\\,${frameIndex})`;
     const args = [
       "-hide_banner", "-loglevel", "error",
+      "-noautorotate",
       ...(showMv ? ["-flags2", "+export_mvs"] : []),
       "-i", inputSpec,
       "-map", "0:V:0",
@@ -1155,6 +1433,7 @@ export function createGuiServer({
   snapshotDirectory = null,
   nativeDemuxWorkerExecutable = null,
   nativeInspectionWorkerExecutable = null,
+  h264InspectorExecutable = null,
   ffBlockInspectorExecutable = null,
   hevcInspectorExecutable = null,
   vp9InspectorExecutable = null,
@@ -1193,6 +1472,9 @@ export function createGuiServer({
   const nativeInspectionWorker = nativeInspectionWorkerExecutable === null
     ? null
     : path.resolve(nativeInspectionWorkerExecutable);
+  const h264Inspector = h264InspectorExecutable === null
+    ? null
+    : path.resolve(h264InspectorExecutable);
   const ffBlockInspector = ffBlockInspectorExecutable === null
     ? null
     : path.resolve(ffBlockInspectorExecutable);
@@ -1203,7 +1485,7 @@ export function createGuiServer({
     ? null
     : path.resolve(vp9InspectorExecutable);
   const mediaSessions = new Map();
-  const MAX_MEDIA_SESSIONS = 2;
+  const MAX_MEDIA_SESSIONS = 4;
   const registerMediaSession = (session) => {
     const id = randomBytes(16).toString("hex");
     mediaSessions.set(id, { ...session, id, createdAt: Date.now() });
@@ -1221,15 +1503,26 @@ export function createGuiServer({
     }
     mediaSessions.clear();
   };
+  const resolveSessionFilePath = (sessionId, { windowId = null, preferFull = false } = {}) => {
+    const session = mediaSessions.get(sessionId);
+    if (!session) {
+      throw analysisControlError("media session not found or expired", "MEDIA_SESSION_NOT_FOUND", 404);
+    }
+    if (windowId && session.windows?.has(windowId)) {
+      return session.windows.get(windowId).clipPath;
+    }
+    if (preferFull && session.inputPath) {
+      return session.inputPath;
+    }
+    return session.clipPath || session.inputPath;
+  };
   const resolveMediaRequestInput = async (request, url) => {
     const sessionId = url.searchParams.get("session");
     if (sessionId) {
       request.resume();
-      const session = mediaSessions.get(sessionId);
-      if (!session) {
-        throw analysisControlError("media session not found or expired", "MEDIA_SESSION_NOT_FOUND", 404);
-      }
-      return session.clipPath || session.inputPath;
+      const windowId = url.searchParams.get("window");
+      const preferFull = url.searchParams.get("source") === "full";
+      return resolveSessionFilePath(sessionId, { windowId, preferFull });
     }
     return readRequestBody(request);
   };
@@ -1264,7 +1557,7 @@ export function createGuiServer({
             : { enabled: true, implementation: "ova-native-inspection-worker-v2", isolatedProcess: true },
           blockInspectionCodecs: {
             av1: nativeInspectionWorker !== null,
-            h264: ffBlockInspector !== null || Boolean(ffmpegPath),
+            h264: h264Inspector !== null || ffBlockInspector !== null || Boolean(ffmpegPath),
             hevc: hevcInspector !== null,
             vp9: vp9Inspector !== null,
           },
@@ -1914,6 +2207,10 @@ export function createGuiServer({
       }
       if (request.method === "POST" && url.pathname === "/api/analyze-stream") {
         const rawName = url.searchParams.get("name");
+        const windowFramesParam = Number(url.searchParams.get("windowFrames") ?? 0);
+        const frameLimitOverride = Number.isInteger(windowFramesParam) && windowFramesParam >= 5 && windowFramesParam <= 300
+          ? windowFramesParam
+          : null;
         const result = await analysisGate.run(async () => {
           const controller = new AbortController();
           const abort = () => controller.abort("client-disconnected");
@@ -1931,16 +2228,25 @@ export function createGuiServer({
               temporaryDirectory,
               fileName: rawName,
             });
-            const extracted = await extractLargeFileAnalysisClip(
-              staged.inputPath,
-              staged.directory,
-              {
-                fileName: rawName || "upload.media",
-                fileSize: staged.received,
-                ffmpegPath,
+            const [extracted, rawProbe] = await Promise.all([
+              extractLargeFileAnalysisClip(
+                staged.inputPath,
+                staged.directory,
+                {
+                  fileName: rawName || "upload.media",
+                  fileSize: staged.received,
+                  ffmpegPath,
+                  signal: controller.signal,
+                  frameLimitOverride,
+                },
+              ),
+              probeMediaFilePackets(staged.inputPath, {
+                ffprobePath,
                 signal: controller.signal,
-              },
-            );
+                timeoutMs: 25_000,
+              }).catch(() => null),
+            ]);
+            const probed = rawProbe ? normalizeProbePackets(rawProbe) : null;
             const analyzed = await analyzeInWorker(extracted.clipBuffer, extracted.clipName, {
               signal: controller.signal,
               snapshotDirectory: snapshotRoot,
@@ -1950,6 +2256,7 @@ export function createGuiServer({
               returnDetails: true,
             });
             let jsonText = analyzed.json;
+            let loadedCount = 0;
             try {
               const parsed = JSON.parse(jsonText);
               if (parsed && typeof parsed === "object") {
@@ -1957,13 +2264,26 @@ export function createGuiServer({
                   parsed.source.name = safeSourceName(rawName);
                   parsed.source.size = staged.received;
                 }
+                loadedCount = Array.isArray(parsed.frames) ? parsed.frames.length : 0;
+                if (extracted.windowed && probed?.packets?.length) {
+                  appendLazyTimelinePlaceholders(parsed, probed);
+                } else if (Array.isArray(parsed.frames)) {
+                  for (let i = 0; i < parsed.frames.length; i += 1) {
+                    parsed.frames[i].windowLoaded = true;
+                    parsed.frames[i].windowId = "w0";
+                    parsed.frames[i].localFrameIndex = i;
+                  }
+                  for (const obu of parsed.obus ?? []) {
+                    obu.windowId = "w0";
+                  }
+                }
                 if (extracted.windowed) {
                   const sizeMb = (staged.received / (1024 * 1024)).toFixed(1);
-                  const frameCount = parsed.summary?.frameCount ?? extracted.windowFrames ?? 0;
+                  const totalFrames = parsed.summary?.frameCount ?? loadedCount;
                   const note = diagnostic(
                     "LARGE_FILE_WINDOWED_ANALYSIS",
                     Severity.INFO,
-                    `Large file (${sizeMb} MB): analyzed the first ${frameCount} frames for instant syntax, timeline, preview & block inspection`,
+                    `Large file (${sizeMb} MB): indexed all ${totalFrames} timeline frames; decoded first ${loadedCount} frames initially (click any later frame to decode its 30-frame window on demand)`,
                   );
                   parsed.diagnostics = [note, ...(Array.isArray(parsed.diagnostics) ? parsed.diagnostics : [])];
                 }
@@ -1972,12 +2292,23 @@ export function createGuiServer({
             } catch {
               // Keep raw JSON if parsing fails unexpectedly.
             }
+            const windows = new Map();
+            windows.set("w0", {
+              windowId: "w0",
+              startFrame: 0,
+              endFrame: Math.max(0, loadedCount - 1),
+              clipPath: extracted.clipPath,
+              clipSize: extracted.clipBuffer.length,
+            });
             const mediaSessionId = registerMediaSession({
               directory: staged.directory,
               inputPath: staged.inputPath,
               clipPath: extracted.clipPath,
               fileName: safeSourceName(rawName),
               size: staged.received,
+              packets: probed?.packets ?? [],
+              timeBaseSeconds: probed?.timeBaseSeconds ?? null,
+              windows,
             });
             keepSession = true;
             return { json: jsonText, snapshot: analyzed.snapshot ?? null, mediaSessionId };
@@ -2004,6 +2335,116 @@ export function createGuiServer({
         }
         response.writeHead(200, headers);
         response.end(result.json);
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/session-upload") {
+        const rawName = url.searchParams.get("name");
+        const uploaded = await withClientAbort(request, response, async (controller) => {
+          const staged = await stageGuiUpload(request, {
+            signal: controller.signal,
+            limit: streamUploadLimitBytes,
+            temporaryDirectory,
+            fileName: rawName,
+          });
+          const sessionId = registerMediaSession({
+            directory: staged.directory,
+            inputPath: staged.inputPath,
+            clipPath: null,
+            fileName: safeSourceName(rawName),
+            size: staged.received,
+            packets: [],
+            timeBaseSeconds: null,
+            windows: new Map(),
+          });
+          return { sessionId, fileName: safeSourceName(rawName), size: staged.received };
+        });
+        sendJson(response, 200, uploaded);
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/session-window") {
+        request.resume();
+        const sessionId = url.searchParams.get("session");
+        const startFrame = Number(url.searchParams.get("start") ?? 0);
+        const count = Math.max(1, Math.min(60, Number(url.searchParams.get("count") ?? LAZY_WINDOW_FRAMES)));
+        if (!sessionId) {
+          sendJson(response, 400, { error: "session parameter is required", code: "MEDIA_SESSION_REQUIRED" });
+          return;
+        }
+        if (!Number.isInteger(startFrame) || startFrame < 0) {
+          sendJson(response, 400, { error: "start frame must be a non-negative integer", code: "INVALID_FRAME_INDEX" });
+          return;
+        }
+        const session = mediaSessions.get(sessionId);
+        if (!session) {
+          throw analysisControlError("media session not found or expired", "MEDIA_SESSION_NOT_FOUND", 404);
+        }
+        const payload = await analysisGate.run(() => withClientAbort(request, response, async (controller) => {
+          const extracted = await extractSessionWindowClip(session, startFrame, count, {
+            ffmpegPath,
+            signal: controller.signal,
+          });
+          const analyzed = await analyzeInWorker(extracted.clipBuffer, extracted.clipName, {
+            signal: controller.signal,
+            snapshotDirectory: null,
+            nativeDemuxWorkerExecutable: nativeDemuxWorker,
+            nativeInspectionWorkerExecutable: nativeInspectionWorker,
+            ffprobePath,
+            returnDetails: true,
+          });
+          const parsed = JSON.parse(analyzed.json);
+          const analyzedFrames = Array.isArray(parsed?.frames) ? parsed.frames : [];
+          const actualStart = findMatchingGlobalStartFrame(
+            session.packets,
+            analyzedFrames,
+            extracted.expectedKfIdx,
+            startFrame,
+          );
+          const windowId = `w${actualStart}_${Date.now().toString(36)}`;
+          const endFrame = actualStart + Math.max(0, analyzedFrames.length - 1);
+          if (!session.windows) session.windows = new Map();
+          session.windows.set(windowId, {
+            windowId,
+            startFrame: actualStart,
+            endFrame,
+            clipPath: extracted.clipPath,
+            clipSize: extracted.clipBuffer.length,
+          });
+          // Evict oldest non-w0 windows if more than 8 cached per session
+          while (session.windows.size > 9) {
+            const evictKey = [...session.windows.keys()].find((k) => k !== "w0");
+            if (!evictKey) break;
+            const evicted = session.windows.get(evictKey);
+            session.windows.delete(evictKey);
+            if (evicted?.clipPath && evicted.clipPath !== session.inputPath) {
+              rm(evicted.clipPath, { force: true }).catch(() => {});
+            }
+          }
+          return {
+            windowId,
+            startFrame: actualStart,
+            endFrame,
+            clipSize: extracted.clipBuffer.length,
+            frames: analyzedFrames,
+            obus: Array.isArray(parsed?.obus) ? parsed.obus : [],
+            syntaxNodes: Array.isArray(parsed?.syntaxNodes) ? parsed.syntaxNodes : [],
+          };
+        }));
+        sendJson(response, 200, payload);
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/session-bytes") {
+        const sessionId = url.searchParams.get("session");
+        if (!sessionId) {
+          sendJson(response, 400, { error: "session parameter is required", code: "MEDIA_SESSION_REQUIRED" });
+          return;
+        }
+        const windowId = url.searchParams.get("window");
+        const preferFull = url.searchParams.get("source") === "full";
+        const filePath = resolveSessionFilePath(sessionId, { windowId, preferFull });
+        const start = Number(url.searchParams.get("start") ?? 0);
+        const length = Number(url.searchParams.get("length") ?? 4096);
+        const slice = await readSessionByteSlice(filePath, start, length);
+        sendJson(response, 200, slice);
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/preview") {
@@ -2043,6 +2484,7 @@ export function createGuiServer({
               width: Number.isInteger(width) && width > 0 ? width : null,
               height: Number.isInteger(height) && height > 0 ? height : null,
               ffmpegPath,
+              h264InspectorPath: h264Inspector,
               ffBlockInspectorPath: ffBlockInspector,
               hevcInspectorPath: hevcInspector,
               vp9InspectorPath: vp9Inspector,
@@ -2119,26 +2561,54 @@ export function createGuiServer({
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/compare-frame") {
-        const input = await readRequestBody(request, MAX_UPLOAD_BYTES * 2 + 1024);
+        const refSessionId = url.searchParams.get("session");
+        const candSessionId = url.searchParams.get("candidateSession");
         let reference;
         let candidate;
-        try {
-          [reference, candidate] = splitComparisonBody(input);
-        } catch (error) {
-          sendJson(response, 400, { error: error.message, code: "COMPARE_PAYLOAD_INVALID" });
-          return;
-        }
         const frameIndex = Number(url.searchParams.get("frame") ?? 0);
+        const refFrameIndex = url.searchParams.has("localFrame")
+          ? Number(url.searchParams.get("localFrame"))
+          : frameIndex;
+        const candFrameIndex = url.searchParams.has("candidateFrame")
+          ? Number(url.searchParams.get("candidateFrame"))
+          : frameIndex;
+        if (refSessionId || candSessionId) {
+          if (!refSessionId) {
+            sendJson(response, 400, { error: "session parameter is required for session comparison", code: "MEDIA_SESSION_REQUIRED" });
+            return;
+          }
+          const refWindow = url.searchParams.get("window");
+          const refPreferFull = url.searchParams.get("source") === "full";
+          reference = resolveSessionFilePath(refSessionId, { windowId: refWindow, preferFull: refPreferFull });
+          if (candSessionId) {
+            request.resume();
+            const candWindow = url.searchParams.get("candidateWindow");
+            const candPreferFull = url.searchParams.get("candidateSource") === "full" || !candWindow;
+            candidate = resolveSessionFilePath(candSessionId, { windowId: candWindow, preferFull: candPreferFull });
+          } else {
+            candidate = await readRequestBody(request, MAX_UPLOAD_BYTES);
+          }
+        } else {
+          const input = await readRequestBody(request, MAX_UPLOAD_BYTES * 2 + 1024);
+          try {
+            [reference, candidate] = splitComparisonBody(input);
+          } catch (error) {
+            sendJson(response, 400, { error: error.message, code: "COMPARE_PAYLOAD_INVALID" });
+            return;
+          }
+        }
         const comparison = await mediaGate.run(() => withClientAbort(request, response, async (controller) => {
           try {
-            return await compareVideoFrames(reference, candidate, frameIndex, {
-              ffmpegPath, signal: controller.signal,
+            return await compareVideoFrames(reference, candidate, refFrameIndex, {
+              candidateFrameIndex: candFrameIndex,
+              ffmpegPath,
+              signal: controller.signal,
             });
           } catch (error) {
             throw wrapMediaToolError(error, "frame comparison failed");
           }
         }));
-        sendJson(response, 200, comparison);
+        sendJson(response, 200, { ...comparison, frameIndex });
         return;
       }
       if (request.method !== "GET" && request.method !== "HEAD") {

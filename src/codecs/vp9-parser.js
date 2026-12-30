@@ -1660,7 +1660,33 @@ export function analyzeVp9ContainerPackets(
     let idxCounter = 0;
     groupLoop: for (const group of groups.values()) {
       try {
-        const ranges = matroskaLaceLayout(buffer, group);
+        const rawStart = Number(group[0]?.pos);
+        const rawSize = Number(group[0]?.size);
+        let ranges = null;
+        try {
+          ranges = matroskaLaceLayout(buffer, group);
+          if (
+            group.length === 1
+            && ranges[0].start < buffer.length
+            && (buffer[ranges[0].start] & 0xc0) !== 0x80
+            && Number.isSafeInteger(rawStart) && rawStart >= 0 && rawStart < buffer.length
+            && Number.isSafeInteger(rawSize) && rawSize > 0
+            && (buffer[rawStart] & 0xc0) === 0x80
+          ) {
+            ranges = [{ start: rawStart, length: rawSize, lacing: "direct" }];
+          }
+        } catch (laceError) {
+          if (
+            group.length === 1
+            && Number.isSafeInteger(rawStart) && rawStart >= 0 && rawStart < buffer.length
+            && Number.isSafeInteger(rawSize) && rawSize > 0
+            && (buffer[rawStart] & 0xc0) === 0x80
+          ) {
+            ranges = [{ start: rawStart, length: rawSize, lacing: "direct" }];
+          } else {
+            throw laceError;
+          }
+        }
         for (let i = 0; i < group.length; i += 1) {
           if (resolvedPackets.length >= maxFrames) {
             diagnostics.push(diagnostic(

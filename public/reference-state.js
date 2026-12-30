@@ -86,13 +86,21 @@ export function buildPictureStateIndex(report) {
     for (const slot of summary.invalidatedReferenceSlots ?? []) if (slot >= 0 && slot < 8) slots[slot] = null;
     const before = slots.slice();
     const ids = summary.referenceFrameIds ?? [], indices = summary.referenceSlotIndices ?? [];
+    const vp9RefMap = [1, 4, 7];
     const bindings = indices.map((slot, index) => ({
-      reference: summary.showExistingFrame ? null : indices.length === 7 ? index + 1 : null,
+      reference: summary.showExistingFrame
+        ? null
+        : indices.length === 7
+          ? index + 1
+          : codec === "vp9" && indices.length === 3
+            ? vp9RefMap[index]
+            : null,
       slot, frameId: ids[index] ?? null,
       picture: before[slot]?.frameId === ids[index] ? before[slot] : null,
     }));
     if (!packetPictures.has(obu.frameId)) packetPictures.set(obu.frameId, []);
     const pictures = packetPictures.get(obu.frameId);
+    const displayPreviewIndex = (summary.showFrame || summary.showExistingFrame) ? previewIndex : null;
     const picture = summary.showExistingFrame ? before[summary.frameToShowMapIdx] ?? null
       : { frameId: obu.frameId, obuId: obu.obuId, summary, hidden: !summary.showFrame, previewFrameId: summary.showFrame ? obu.frameId : null, previewIndex: summary.showFrame ? previewIndex : null };
     if (picture && !summary.showExistingFrame) {
@@ -108,7 +116,7 @@ export function buildPictureStateIndex(report) {
     if (Number.isInteger(summary.refreshFrameFlags)) {
       for (let slot = 0; slot < 8; slot++) if (summary.refreshFrameFlags & (1 << slot)) slots[slot] = picture;
     } else slots.fill(null); // Never claim stale state after an incomplete header.
-    const state = { frameId: obu.frameId, obuId: obu.obuId, summary, before, after: slots.slice(), bindings, picture, packetPictures: pictures };
+    const state = { frameId: obu.frameId, obuId: obu.obuId, summary, before, after: slots.slice(), bindings, picture, displayPreviewIndex, packetPictures: pictures };
     if (obu.obuId != null) obus.set(obu.obuId, state);
     if (!states.has(obu.frameId) || summary.showFrame || summary.showExistingFrame) states.set(obu.frameId, state);
   }

@@ -25,12 +25,15 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Install FFmpeg and build native H.264 block inspector
+      - name: Install FFmpeg and build native H.264 block inspectors
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg libavformat-dev libavcodec-dev libavutil-dev pkg-config
+          sudo apt-get install -y -qq ffmpeg libavformat-dev libavcodec-dev libavutil-dev pkg-config g++
           mkdir -p build/native
           cc -std=c11 -O2 -Wall -Wextra native/ova_ff_block_inspector.c $(pkg-config --cflags --libs libavformat libavcodec libavutil) -lm -o build/native/ova_ff_block_inspector
+          git clone --depth 1 --branch v2.6.0 https://github.com/cisco/openh264.git /tmp/openh264-ci
+          g++ -O2 -std=c++17 -DNO_DYNAMIC_VP -I/tmp/openh264-ci/codec/api/wels -I/tmp/openh264-ci/codec/common/inc -I/tmp/openh264-ci/codec/decoder/core/inc -I/tmp/openh264-ci/codec/decoder/plus/inc native/ova_h264_inspector.cpp /tmp/openh264-ci/codec/decoder/core/src/*.cpp /tmp/openh264-ci/codec/decoder/plus/src/welsDecoderExt.cpp /tmp/openh264-ci/codec/common/src/*.cpp -lpthread -o build/native/ova_h264_inspector
+          rm -rf /tmp/openh264-ci
 
       - name: Run check suite
         run: npm run check

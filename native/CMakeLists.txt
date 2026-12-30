@@ -483,4 +483,43 @@ if(OVA_LIBVPX_SOURCE_DIR)
   install(TARGETS ova_vp9_inspector RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
+set(OVA_OPENH264_SOURCE_DIR "" CACHE PATH "Path to OpenH264 source directory for ova_h264_inspector")
+if(OVA_OPENH264_SOURCE_DIR)
+  find_package(Threads REQUIRED)
+  file(GLOB OVA_OPENH264_CORE_SOURCES "${OVA_OPENH264_SOURCE_DIR}/codec/decoder/core/src/*.cpp")
+  file(GLOB OVA_OPENH264_COMMON_SOURCES "${OVA_OPENH264_SOURCE_DIR}/codec/common/src/*.cpp")
+  add_library(
+    ova_openh264_dec STATIC
+    ${OVA_OPENH264_CORE_SOURCES}
+    ${OVA_OPENH264_COMMON_SOURCES}
+    "${OVA_OPENH264_SOURCE_DIR}/codec/decoder/plus/src/welsDecoderExt.cpp"
+  )
+  target_compile_features(ova_openh264_dec PRIVATE cxx_std_17)
+  target_compile_definitions(ova_openh264_dec PRIVATE NO_DYNAMIC_VP NOMINMAX)
+  target_include_directories(
+    ova_openh264_dec
+    PUBLIC
+      "${OVA_OPENH264_SOURCE_DIR}/codec/api/wels"
+      "${OVA_OPENH264_SOURCE_DIR}/codec/common/inc"
+      "${OVA_OPENH264_SOURCE_DIR}/codec/decoder/core/inc"
+      "${OVA_OPENH264_SOURCE_DIR}/codec/decoder/plus/inc"
+  )
+  if(MSVC)
+    target_compile_options(ova_openh264_dec PRIVATE /W0 /D_CRT_SECURE_NO_WARNINGS)
+  else()
+    target_compile_options(ova_openh264_dec PRIVATE -w)
+  endif()
+
+  add_executable(ova_h264_inspector ova_h264_inspector.cpp)
+  target_compile_features(ova_h264_inspector PRIVATE cxx_std_17)
+  target_compile_definitions(ova_h264_inspector PRIVATE NO_DYNAMIC_VP NOMINMAX)
+  target_link_libraries(ova_h264_inspector PRIVATE ova_openh264_dec Threads::Threads)
+  if(MSVC)
+    target_compile_options(ova_h264_inspector PRIVATE /W3 /D_CRT_SECURE_NO_WARNINGS)
+  else()
+    target_compile_options(ova_h264_inspector PRIVATE -Wall)
+  endif()
+  install(TARGETS ova_h264_inspector RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

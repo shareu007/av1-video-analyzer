@@ -101,6 +101,7 @@ pub struct RuntimeResolution {
     pub ffmpeg_source: String,
     pub native_demux_worker: Option<PathBuf>,
     pub native_inspection_worker: Option<PathBuf>,
+    pub h264_inspector: Option<PathBuf>,
     pub ff_block_inspector: Option<PathBuf>,
     pub hevc_inspector: Option<PathBuf>,
     pub vp9_inspector: Option<PathBuf>,
@@ -258,6 +259,10 @@ pub fn resolve_runtime_paths(
         &runtime_roots,
         &native_worker_filename("ova_inspection_worker"),
     );
+    let h264_inspector = find_bundled_native_worker(
+        &runtime_roots,
+        &native_worker_filename("ova_h264_inspector"),
+    );
     let ff_block_inspector = find_bundled_native_worker(
         &runtime_roots,
         &native_worker_filename("ova_ff_block_inspector"),
@@ -279,6 +284,7 @@ pub fn resolve_runtime_paths(
         ffmpeg_source,
         native_demux_worker,
         native_inspection_worker,
+        h264_inspector,
         ff_block_inspector,
         hevc_inspector,
         vp9_inspector,
@@ -470,6 +476,9 @@ pub fn spawn_backend(resolution: RuntimeResolution) -> Result<RunningBackend, (S
     }
     if let Some(worker) = &resolution.native_inspection_worker {
         command.arg("--native-inspection-worker").arg(worker);
+    }
+    if let Some(inspector) = &resolution.h264_inspector {
+        command.env("OVA_H264_INSPECTOR", inspector);
     }
     if let Some(inspector) = &resolution.ff_block_inspector {
         command.env("OVA_FF_BLOCK_INSPECTOR", inspector);

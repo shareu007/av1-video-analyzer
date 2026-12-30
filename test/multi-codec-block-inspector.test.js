@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -287,4 +288,161 @@ test("POST /api/analyze-stream creates a disk-backed media session for preview, 
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("OpenH264 native H.264 inspector exports real 4x4/8x8 partitions and standard refs/mv schema", async (t) => {
+  const h264Bin = path.resolve("build/native/ova_h264_inspector");
+  if (!existsSync(h264Bin)) {
+    t.skip("ova_h264_inspector not built in this environment");
+    return;
+  }
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ova-h264-openh264-test-"));
+  try {
+    const mp4Path = path.join(tmp, "high.mp4");
+    execFileSync("ffmpeg", [
+      "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=0.4",
+      "-c:v", "libx264", "-profile:v", "high", "-bf", "2", "-movflags", "+faststart", mp4Path,
+    ]);
+    const buf = await readFile(mp4Path);
+    const f0 = await inspectFrameBlocks(buf, 0, { codec: "h264", h264InspectorPath: h264Bin });
+    assert.equal(f0.producer, "ova-h264-openh264");
+    assert.equal(f0.width, 320);
+    assert.equal(f0.height, 180);
+    assert.ok(f0.blocks.some((b) => b.width === 4 && b.height === 4), "expected 4x4 partitions on High profile IDR");
+    assert.ok(f0.blocks.some((b) => b.width === 8 && b.height === 8), "expected 8x8 partitions on High profile IDR");
+
+    const f1 = await inspectFrameBlocks(buf, 1, { codec: "h264", h264InspectorPath: h264Bin });
+    const mvBlocks = f1.blocks.filter((b) => Array.isArray(b.mv) && b.mv.length > 0);
+    assert.ok(mvBlocks.length > 0, "expected inter blocks with standard mv array");
+    assert.equal(mvBlocks[0].mv[0].precision, "1/4 pel");
+    assert.ok(Array.isArray(mvBlocks[0].refs) && mvBlocks[0].refs.length === mvBlocks[0].mv.length);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("VP9 native inspector snapshots DPB slots for show_existing_frame and maps unified ref IDs", async (t) => {
+  const vp9Bin = path.resolve("build/native/ova_vp9_inspector");
+  if (!existsSync(vp9Bin)) {
+    t.skip("ova_vp9_inspector not built in this environment");
+    return;
+  }
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ova-vp9-showex-test-"));
+  try {
+    const ivf2Path = path.join(tmp, "two.ivf");
+    execFileSync("ffmpeg", [
+      "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=0.2",
+      "-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-cpu-used", "4", "-frames:v", "2", "-f", "ivf", ivf2Path,
+    ]);
+    const ivf2 = await readFile(ivf2Path);
+    // Append a valid VP9 show_existing_frame (profile 0, slot 1 -> holds Frame 0 KEY frame)
+    const showExPayload = Buffer.from([0x89]);
+    const frameHdr = Buffer.alloc(12);
+    frameHdr.writeUInt32LE(showExPayload.length, 0);
+    frameHdr.writeBigUInt64LE(2n, 4);
+    const ivf3 = Buffer.concat([ivf2, frameHdr, showExPayload]);
+    ivf3.writeUInt32LE(3, 24);
+
+    const b0 = await inspectFrameBlocks(ivf3, 0, { codec: "vp9", vp9InspectorPath: vp9Bin });
+    const b1 = await inspectFrameBlocks(ivf3, 1, { codec: "vp9", vp9InspectorPath: vp9Bin });
+    const b2 = await inspectFrameBlocks(ivf3, 2, { codec: "vp9", vp9InspectorPath: vp9Bin });
+    assert.equal(b0.frameType, "KEY");
+    assert.ok(b0.blocks.every((b) => b.mode === "intra"), "keyframe blocks should remain intra even if coeff skip=1");
+    assert.equal(b1.frameType, "INTER");
+    assert.ok(b1.blocks.every((b) => (b.refs ?? []).every((r) => [1, 4, 7].includes(r))), "VP9 refs should use LAST=1, GOLDEN=4, ALTREF=7");
+    assert.equal(b2.showExistingFrame, true);
+    assert.equal(b2.frameType, "KEY");
+    assert.equal(b2.blocks.length, b0.blocks.length, "show_existing_frame must export displayed slot blocks rather than stale previous frame blocks");
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("GUI large-file streaming supports 30-frame lazy windows, Byte View slices, and session-backed Compare", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "ova-lazy-window-test-"));
+  const gui = await startGuiServer({ host: "127.0.0.1", port: 0, snapshotDirectory: null });
+  try {
+    const refPath = path.join(tmp, "long_h264.mp4");
+    const candPath = path.join(tmp, "long_h264_cand.mp4");
+    execFileSync("ffmpeg", [
+      "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=25:duration=3.0",
+      "-c:v", "libx264", "-g", "15", "-crf", "24", "-movflags", "+faststart", refPath,
+    ]);
+    execFileSync("ffmpeg", [
+      "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=25:duration=3.0",
+      "-c:v", "libx264", "-g", "15", "-crf", "32", "-movflags", "+faststart", candPath,
+    ]);
+    const refBytes = await readFile(refPath);
+    const candBytes = await readFile(candPath);
+
+    // 1. Stream analyze with forced 30-frame initial window
+    const streamRes = await fetch(`${gui.url}/api/analyze-stream?name=long_h264.mp4&windowFrames=30`, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: refBytes,
+    });
+    assert.equal(streamRes.status, 200);
+    const sessionId = streamRes.headers.get("x-ova-media-session-id");
+    assert.ok(sessionId);
+    const report = await streamRes.json();
+    assert.equal(report.frames.length, 75, "timeline should include all 75 frames");
+    assert.equal(report.lazyWindow?.enabled, true);
+    assert.equal(report.frames[0].windowLoaded, true);
+    assert.equal(report.frames[29].windowLoaded, true);
+    assert.equal(report.frames[30].windowLoaded, false);
+    assert.equal(report.frames[60].windowLoaded, false);
+
+    // 2. Byte View on-demand byte slice for window w0
+    const bytesRes = await fetch(`${gui.url}/api/session-bytes?session=${sessionId}&window=w0&start=0&length=64`);
+    assert.equal(bytesRes.status, 200);
+    const bytesPayload = await bytesRes.json();
+    assert.equal(bytesPayload.length, 64);
+    assert.equal(Buffer.from(bytesPayload.bytesBase64, "base64").length, 64);
+
+    // 3. On-demand lazy window decode around frame 50
+    const winRes = await fetch(`${gui.url}/api/session-window?session=${sessionId}&start=50&count=30`, {
+      method: "POST",
+    });
+    assert.equal(winRes.status, 200);
+    const win = await winRes.json();
+    assert.ok(win.windowId);
+    assert.ok(win.startFrame <= 50 && win.endFrame >= 50, `window [${win.startFrame}..${win.endFrame}] should cover frame 50`);
+    assert.ok(Array.isArray(win.frames) && win.frames.length > 0);
+    assert.ok(Array.isArray(win.obus) && win.obus.length > 0);
+
+    // Preview frame 50 via its window clip
+    const localIdx = 50 - win.startFrame;
+    const prevRes = await fetch(`${gui.url}/api/preview?frame=${localIdx}&session=${sessionId}&window=${encodeURIComponent(win.windowId)}`, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "",
+    });
+    assert.equal(prevRes.status, 200);
+    assert.ok((await prevRes.arrayBuffer()).byteLength > 100);
+
+    // 4. Candidate session upload + session-backed Quality Comparison
+    const candUploadRes = await fetch(`${gui.url}/api/session-upload?name=long_h264_cand.mp4`, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: candBytes,
+    });
+    assert.equal(candUploadRes.status, 200);
+    const candUploaded = await candUploadRes.json();
+    assert.ok(candUploaded.sessionId);
+
+    const cmpRes = await fetch(
+      `${gui.url}/api/compare-frame?frame=5&localFrame=5&candidateFrame=5&session=${sessionId}&window=w0&candidateSession=${candUploaded.sessionId}&candidateSource=full`,
+      { method: "POST", headers: { "content-type": "application/octet-stream" }, body: "" },
+    );
+    assert.equal(cmpRes.status, 200);
+    const cmp = await cmpRes.json();
+    assert.equal(cmp.frameIndex, 5);
+    assert.equal(cmp.pixelCount, 160 * 96);
+    assert.ok(Number.isFinite(cmp.psnr) && cmp.psnr > 20);
+    assert.ok(Number.isFinite(cmp.ssim) && cmp.ssim > 0.8);
+  } finally {
+    await new Promise((resolve) => gui.server.close(resolve));
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
 

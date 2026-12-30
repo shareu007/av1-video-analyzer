@@ -117,6 +117,8 @@ async function summarizeRuntime() {
     || (await exists(path.join(RUNTIME_DEST, "native", "ova_ffmpeg_demux_worker")));
   const hasNativeInspection = (await exists(path.join(RUNTIME_DEST, "native", "ova_inspection_worker.exe")))
     || (await exists(path.join(RUNTIME_DEST, "native", "ova_inspection_worker")));
+  const hasH264Inspector = (await exists(path.join(RUNTIME_DEST, "native", "ova_h264_inspector.exe")))
+    || (await exists(path.join(RUNTIME_DEST, "native", "ova_h264_inspector")));
   const hasFfBlockInspector = (await exists(path.join(RUNTIME_DEST, "native", "ova_ff_block_inspector.exe")))
     || (await exists(path.join(RUNTIME_DEST, "native", "ova_ff_block_inspector")));
   const hasHevcInspector = (await exists(path.join(RUNTIME_DEST, "native", "ova_hevc_inspector.exe")))
@@ -130,6 +132,7 @@ async function summarizeRuntime() {
     bundledFfmpeg: hasFfmpeg,
     bundledNativeDemux: hasNativeDemux,
     bundledNativeInspection: hasNativeInspection,
+    bundledH264Inspector: hasH264Inspector,
     bundledFfBlockInspector: hasFfBlockInspector,
     bundledHevcInspector: hasHevcInspector,
     bundledVp9Inspector: hasVp9Inspector,
