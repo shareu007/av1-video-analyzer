@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 /**
- * Builds the instrumented libaom v3.12.1 block inspection worker
- * (`ova_inspection_worker.exe` + `ova_libaom_inspection.dll`) on Windows,
- * stages both binaries into `desktop/src-tauri/resources/runtime/native/`, and
- * runs an end-to-end block inspection smoke test against the built-in AV1 sample.
+ * Builds ALL four native block inspection workers on Windows (or Linux):
+ *   1. AV1:  libaom v3.12.1 (CONFIG_INSPECTION=1) -> ova_inspection_worker.exe + ova_libaom_inspection.dll
+ *   2. H.265/HEVC: libde265 v1.0.15 static        -> ova_hevc_inspector.exe
+ *   3. VP9:  libvpx v1.15.0 generic-C static      -> ova_vp9_inspector.exe
+ *   4. H.264: FFmpeg libavcodec/libavformat       -> ova_ff_block_inspector.exe
+ *
+ * Stages all binaries into `desktop/src-tauri/resources/runtime/native/`
+ * and runs end-to-end smoke tests on AV1, H.264, HEVC, and VP9.
  */
 
 import assert from "node:assert/strict";
@@ -22,16 +26,25 @@ const DESKTOP_DIR = path.resolve(SCRIPT_DIR, "..");
 const REPO_ROOT = path.resolve(DESKTOP_DIR, "..");
 const PATCH_FILE = path.join(REPO_ROOT, "patches", "libaom-v3.12.1-inspection.patch");
 const NATIVE_DEST = path.join(DESKTOP_DIR, "src-tauri", "resources", "runtime", "native");
+const FFMPEG_DEV_DIR = path.join(DESKTOP_DIR, "target", "ffmpeg-dev");
+const FFMPEG_BIN_DIR = path.join(DESKTOP_DIR, "src-tauri", "resources", "runtime", "ffmpeg", "bin");
 
 const LIBAOM_REPO = process.env.OVA_LIBAOM_REPO || "https://aomedia.googlesource.com/aom";
 const LIBAOM_TAG = process.env.OVA_LIBAOM_TAG || "v3.12.1";
+const LIBDE265_REPO = process.env.OVA_LIBDE265_REPO || "https://github.com/strukturag/libde265.git";
+const LIBDE265_TAG = process.env.OVA_LIBDE265_TAG || "v1.0.15";
+const LIBVPX_REPO = process.env.OVA_LIBVPX_REPO || "https://github.com/webmproject/libvpx.git";
+const LIBVPX_TAG = process.env.OVA_LIBVPX_TAG || "v1.15.0";
+
 const BUILD_ROOT = process.env.OVA_WIN_INSPECTION_BUILD_DIR
   ? path.resolve(process.env.OVA_WIN_INSPECTION_BUILD_DIR)
-  : path.join(os.tmpdir(), "ova-win-libaom-v3.12.1");
+  : path.join(os.tmpdir(), "ova-win-native-inspectors");
 
-function run(command, args, { cwd = REPO_ROOT } = {}) {
+const EXE_EXT = process.platform === "win32" ? ".exe" : "";
+
+function run(command, args, { cwd = REPO_ROOT, env = process.env } = {}) {
   process.stdout.write(`> ${command} ${args.join(" ")}\n`);
-  const result = spawnSync(command, args, { cwd, stdio: "inherit" });
+  const result = spawnSync(command, args, { cwd, env, stdio: "inherit" });
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`${command} exited with status ${result.status}`);
@@ -64,17 +77,20 @@ async function findFile(root, filename) {
 async function main() {
   const aomSrc = path.join(BUILD_ROOT, "aom-src");
   const aomBuild = path.join(BUILD_ROOT, "aom-build");
+  const de265Src = path.join(BUILD_ROOT, "libde265-src");
+  const de265Build = path.join(BUILD_ROOT, "libde265-build");
+  const vpxSrc = path.join(BUILD_ROOT, "libvpx-src");
   const nativeBuild = path.join(BUILD_ROOT, "native-build");
+  const jobs = String(Math.max(2, os.cpus().length));
 
   await rm(BUILD_ROOT, { recursive: true, force: true });
   await mkdir(BUILD_ROOT, { recursive: true });
 
-  // 1. Shallow clone libaom v3.12.1 and apply OpenVideoAnalyzer inspection patch
+  // 1. Shallow clone libaom v3.12.1 + apply inspection patch
   run("git", ["clone", "--depth", "1", "--branch", LIBAOM_TAG, LIBAOM_REPO, aomSrc]);
   run("git", ["apply", "--whitespace=nowarn", PATCH_FILE], { cwd: aomSrc });
 
   // 2. Build static libaom decoder with CONFIG_INSPECTION=1
-  const jobs = String(Math.max(2, os.cpus().length));
   run("cmake", [
     "-S", aomSrc,
     "-B", aomBuild,
@@ -93,9 +109,35 @@ async function main() {
   const aomLib = (await findFile(aomBuild, "aom.lib")) || (await findFile(aomBuild, "libaom.a"));
   if (!aomLib) throw new Error(`Could not locate built libaom static library under ${aomBuild}`);
 
-  // 3. Build ova_libaom_inspection + ova_inspection_worker
-  const buildId = `libaom-${LIBAOM_TAG}-win-x64-inspection`;
+  // 3. Shallow clone & build static libde265 v1.0.15 for HEVC/H.265 block inspection
+  run("git", ["clone", "--depth", "1", "--branch", LIBDE265_TAG, LIBDE265_REPO, de265Src]);
   run("cmake", [
+    "-S", de265Src,
+    "-B", de265Build,
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DBUILD_SHARED_LIBS=OFF",
+    "-DENABLE_SDL=OFF",
+    "-DENABLE_DECODER=OFF",
+    "-DENABLE_ENCODER=OFF",
+  ]);
+  run("cmake", ["--build", de265Build, "--config", "Release", "--parallel", jobs]);
+
+  const de265Lib = (await findFile(de265Build, "libde265.lib"))
+    || (await findFile(de265Build, "de265.lib"))
+    || (await findFile(de265Build, "libde265.a"));
+  if (!de265Lib) throw new Error(`Could not locate built libde265 static library under ${de265Build}`);
+
+  // 4. Shallow clone libvpx v1.15.0 for generic-C VP9 block inspection
+  run("git", ["clone", "--depth", "1", "--branch", LIBVPX_TAG, LIBVPX_REPO, vpxSrc]);
+
+  // 5. Check whether FFmpeg dev headers/import libs were staged by fetch-windows-runtime.mjs
+  const ffmpegIncludeDir = path.join(FFMPEG_DEV_DIR, "include");
+  const ffmpegLibDir = path.join(FFMPEG_DEV_DIR, "lib");
+  const hasFfmpegDev = (await exists(ffmpegIncludeDir)) && (await exists(ffmpegLibDir));
+
+  // 6. Configure and build all native inspectors in one CMake tree
+  const buildId = `libaom-${LIBAOM_TAG}-win-x64-inspection`;
+  const cmakeArgs = [
     "-S", path.join(REPO_ROOT, "native"),
     "-B", nativeBuild,
     "-DCMAKE_BUILD_TYPE=Release",
@@ -104,24 +146,40 @@ async function main() {
     `-DOVA_LIBAOM_BUILD_DIR=${aomBuild}`,
     `-DOVA_LIBAOM_LIBRARY=${aomLib}`,
     `-DOVA_LIBAOM_BUILD_ID=${buildId}`,
-  ]);
+    `-DOVA_LIBDE265_SOURCE_DIR=${de265Src}`,
+    `-DOVA_LIBDE265_BUILD_DIR=${de265Build}`,
+    `-DOVA_LIBDE265_LIBRARY=${de265Lib}`,
+    `-DOVA_LIBVPX_SOURCE_DIR=${vpxSrc}`,
+  ];
+  const targets = ["ova_inspection_worker", "ova_hevc_inspector", "ova_vp9_inspector"];
+  if (hasFfmpegDev) {
+    cmakeArgs.push(
+      `-DOVA_FFMPEG_INCLUDE_DIR=${ffmpegIncludeDir}`,
+      `-DOVA_FFMPEG_LIB_DIR=${ffmpegLibDir}`,
+    );
+    targets.push("ova_ff_block_inspector");
+  }
+  run("cmake", cmakeArgs);
   run("cmake", [
     "--build", nativeBuild,
     "--config", "Release",
-    "--target", "ova_inspection_worker",
+    "--target", ...targets,
     "--parallel", jobs,
   ]);
 
-  const workerName = process.platform === "win32"
-    ? "ova_inspection_worker.exe"
-    : "ova_inspection_worker";
-  const workerPath = await findFile(nativeBuild, workerName);
-  if (!workerPath) throw new Error(`Could not locate ${workerName} under ${nativeBuild}`);
-
   await rm(NATIVE_DEST, { recursive: true, force: true });
   await mkdir(NATIVE_DEST, { recursive: true });
-  const stagedWorker = path.join(NATIVE_DEST, workerName);
-  await cp(workerPath, stagedWorker);
+
+  const staged = {};
+  for (const target of targets) {
+    const filename = `${target}${EXE_EXT}`;
+    const builtPath = await findFile(nativeBuild, filename);
+    if (!builtPath) throw new Error(`Could not locate ${filename} under ${nativeBuild}`);
+    const destPath = path.join(NATIVE_DEST, filename);
+    await cp(builtPath, destPath);
+    staged[target] = destPath;
+    process.stdout.write(`Staged ${filename} -> ${destPath}\n`);
+  }
 
   for (const dllName of ["ova_libaom_inspection.dll", "libova_libaom_inspection.so"]) {
     const libPath = await findFile(nativeBuild, dllName);
@@ -130,14 +188,15 @@ async function main() {
     }
   }
 
-  // 4. End-to-end smoke test on the built-in AV1 sample + a non-square 384x128 wide frame
+  // 7. End-to-end AV1 smoke test (demo sample + non-square 384x128 wide frame)
+  const stagedWorker = staged.ova_inspection_worker;
   const sample = Buffer.from(demoSampleBytes());
   const report = analyzeBuffer(sample, { sourceName: "demo-sample.ivf" });
   const inspection = await inspectReportFramesInNativeWorker(sample, report, {
     executable: stagedWorker,
   });
   const blockCount = inspection.frames.reduce((sum, frame) => sum + frame.blocks.length, 0);
-  assert.ok(blockCount > 0, "expected real block records from Windows libaom inspection worker");
+  assert.ok(blockCount > 0, "expected real block records from libaom inspection worker");
   for (const requiredFeature of ["partition", "mode", "motion-vector", "qindex", "coefficient"]) {
     assert.ok(
       inspection.provenance.features.includes(requiredFeature),
@@ -145,8 +204,6 @@ async function main() {
     );
   }
 
-  // Non-square 384x128 1-frame AV1 IVF regression check (guards against upstream
-  // libaom ifd_init_mi_rc(mi_rows, mi_cols) argument swap).
   const wideSample = Buffer.from(
     "REtJRgAAIABBVjAxgAGAAAoAAAABAAAA/////wAAAACEAgAAAAAAAAAAAAASAAoNIAAABDX/+bXyQENACDLwBBQAJaAEEBDii66AtIDxRIWt1EnRLth2iyLutVlVyJVwBp0s/6fS4G84br5NXeCzfQwDqMAIiXoYlRsP75m6c7Xm91LUFYK/UqaEq955OvTwakBhg+mMMt++N5ZYWKRkppfm0OddVliuYhzJSXh0dbAhAO4MHGLNolQn74YF+pLZfwyioXkuJ1kfqO7rzFJo2YPkkJQUropGv21rDOKA7jL46ubVpledgJxqZLgEvxSZ3s4Hq0DzNmVnvpF7eSOoFdA1S6ZYfD3qlVDNnicQIv+5PpXsVjMcb8mhqQYzZxeIheNX8ny4Xb31aTsJnCeeSdeUUBv/tyVeVczgBCEg3HcHEA1LmxObW1KACDDAg2CCwutt9Ul+iZfi/s6+NO0T5nSaRoeLvZhbmlWQbS+7N4J1PXzFJFpW3CI9nGICxbyw6eKalvO5CTtvcXtAB/hXTVZHnvncY8sPmb6jbg5UmwOW4TkdrEN4jerZiR/pRGGHL3Qtim3MvbCRl/8lZ6uKEAJcpeZOygXWKeNs7PnQJWT56Rx87SsOLGayKXz7cORLbgI61ieaDpb6pHjG73+O5PgejCmXHSQ9QKwsl1mRijf5RNdzIZW3R53xPyutuywtvET3apFf5ZdJWO0juiIRZ31ZAmkOuieF/Jm4xdSTjE4D9CGkWJUsGx7GWqhQKXKcTZsyQ3pTcPq3m/mHdfUsM0sd1VBZh46k7hPENhelkbRyIb3ngrBcOVtymaJjqtCWX3fayDcpTXsDmPUNWW1L2/kfJ3qwQfci7wYQvCVxS75Rel1tyFhpxYvr7rdTIt0al1a8s+mFIhdc0Ap2Ucx1UA==",
     "base64",
@@ -161,8 +218,21 @@ async function main() {
   assert.equal(maxX, 384, `expected full-width block coverage to x=384, got ${maxX}`);
   assert.equal(maxY, 128, `expected full-height block coverage to y=128, got ${maxY}`);
 
+  // 8. Quick CLI usage smoke check for HEVC, VP9, and H.264 native block inspectors
+  const smokeEnv = {
+    ...process.env,
+    PATH: (await exists(FFMPEG_BIN_DIR))
+      ? `${FFMPEG_BIN_DIR}${path.delimiter}${process.env.PATH || ""}`
+      : process.env.PATH,
+  };
+  for (const key of ["ova_hevc_inspector", "ova_vp9_inspector", "ova_ff_block_inspector"]) {
+    if (!staged[key]) continue;
+    const probe = spawnSync(staged[key], [], { env: smokeEnv, encoding: "utf8" });
+    assert.equal(probe.status, 2, `expected usage exit code 2 from ${key}, got ${probe.status}: ${probe.stderr}`);
+  }
+
   process.stdout.write(
-    `Windows libaom inspection worker ready: ${stagedWorker} (${blockCount} demo blocks, wide 384x128=${wideBlocks.length} blocks covering ${maxX}x${maxY}, features=${inspection.provenance.features.join(",")})\n`,
+    `All native block inspectors ready: ${Object.keys(staged).join(", ")} (AV1=${blockCount} demo blocks, wide=${wideBlocks.length} blocks ${maxX}x${maxY})\n`,
   );
   if (await exists(BUILD_ROOT)) {
     await rm(BUILD_ROOT, { recursive: true, force: true }).catch(() => {});

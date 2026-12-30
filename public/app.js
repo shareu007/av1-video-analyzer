@@ -139,6 +139,7 @@ const state = {
   showTileGrid: true,
   showTileGridInYuv: false,
   previews: new Map(),
+  dynamicBlocks: new Map(),
   thumbnails: new Map(),
   frameStats: new Map(),
   blockStatisticsCache: new WeakMap(),
@@ -438,8 +439,14 @@ const INSPECTION_FEATURE_LABELS = Object.freeze({
 
 function overlaySupportsFeature(feature) {
   const provenance = state.overlay?.provenance;
-  if (!provenance || !Number.isInteger(provenance.featureFlags)) return true;
-  return (provenance.featureFlags & INSPECTION_FEATURE_FLAGS[feature]) !== 0;
+  if (provenance && Number.isInteger(provenance.featureFlags)) {
+    return (provenance.featureFlags & INSPECTION_FEATURE_FLAGS[feature]) !== 0;
+  }
+  const activeDynamic = state.selectedFrameId !== null ? selectedPictureOverlay(state.selectedFrameId) : null;
+  if (Array.isArray(activeDynamic?.features)) {
+    return activeDynamic.features.includes(feature);
+  }
+  return true;
 }
 
 function unavailableInspectionValue(feature, value) {
@@ -621,7 +628,7 @@ function apiError(response, failure) {
 function analysisErrorMessage(error) {
   if (error.code === "ANALYSIS_CAPACITY_EXHAUSTED") return "Analysis service is busy; try again later";
   if (error.code === "INDEX_CAPACITY_EXHAUSTED") return "A large file is already being indexed; try again later";
-  if (error.code === "ANALYSIS_TIMEOUT") return "Analysis exceeded 15 seconds and was safely terminated";
+  if (error.code === "ANALYSIS_TIMEOUT") return "Analysis exceeded 60 seconds and was safely terminated";
   if (error.code === "ANALYSIS_CANCELLED" || error.code === "INDEX_CANCELLED" || error.name === "AbortError") return null;
   return error.message;
 }
@@ -1109,11 +1116,11 @@ function downloadBlob(blob, filename) {
 }
 
 async function analyzeFile(file) {
-  if (file.size > 64 * 1024 * 1024) {
+  if (file.size > 128 * 1024 * 1024) {
     void indexLargeFile(file);
     return;
   }
-  if (/\.(?:mp4|webm|mkv|mov)$/i.test(file.name) &&
+  if (/\.(?:mp4|m4v|webm|mkv|mov|ts|m2ts|flv|avi)$/i.test(file.name) &&
       state.health?.capabilities?.containerAnalysis === false) {
     showToast("Container analysis requires ffprobe or Native Demux Worker; run npm run --silent gui:check");
     return;
@@ -1128,8 +1135,9 @@ async function analyzeFile(file) {
       if (preview.status === "ready") URL.revokeObjectURL(preview.url);
     }
     state.previews.clear();
+    state.dynamicBlocks.clear();
     state.thumbnails.clear();
-    abortOperations("thumbnails");
+    abortOperations("thumbnails", "block-inspect");
     state.previewView = {};
     state.previewZoom = "fit";
     state.frameStats.clear();
@@ -1171,7 +1179,10 @@ async function analyzeFile(file) {
     state.pendingDerivedSelection = null;
     state.syntaxOverlay = null;
     state.syntaxOverlayPage = null;
-    state.selectedFrameId = state.report.frames[0]?.frameId ?? null;
+    const initialFrame = state.report.frames.find(
+      (frame) => frame.headerSummary?.showFrame || frame.headerSummary?.showExistingFrame,
+    ) ?? state.report.frames.find((frame) => frame.headerSummary) ?? state.report.frames[0];
+    state.selectedFrameId = initialFrame?.frameId ?? null;
     state.view = state.selectedFrameId !== null && state.health?.capabilities?.framePreview === true
       ? "frame" : "overview";
     for (const button of [elements.hexTab, elements.frameTab, elements.overviewTab, elements.frameTableTab, elements.traceTab, elements.compareTab]) {
@@ -1730,6 +1741,10 @@ function referenceStateFor(frameId) {
   return selected?.frameId === frameId ? selected : index?.frames.get(frameId) ?? null;
 }
 
+function dynamicBlockCacheKey(codec, previewIndex) {
+  return `${codec}:${previewIndex}`;
+}
+
 function selectedPictureOverlay(frameId) {
   const selected = referenceStateFor(frameId);
   // Native overlays currently describe only the packet's displayed picture.
@@ -1737,7 +1752,55 @@ function selectedPictureOverlay(frameId) {
   if (selected?.picture?.hidden || selected?.summary?.showExistingFrame || selected && !selected.picture) return null;
   const displayed = pictureStateIndex()?.frames.get(frameId);
   if (displayed && selected?.obuId != null && displayed.obuId !== selected.obuId) return null;
-  return state.overlay?.frames?.find((frame) => frame.frameId === frameId) ?? null;
+  const staticOverlay = state.overlay?.frames?.find((frame) => frame.frameId === frameId) ?? null;
+  if (staticOverlay) return staticOverlay;
+  const codec = reportCodec(state.report);
+  if (codec === "av1") return null;
+  const target = picturePreviewTarget();
+  if (target.frameId !== frameId || target.previewIndex == null) return null;
+  const dynamic = state.dynamicBlocks.get(dynamicBlockCacheKey(codec, target.previewIndex));
+  return dynamic?.status === "ready" ? dynamic.data : null;
+}
+
+async function ensureDynamicBlockOverlay(codec, previewIndex, width, height, expectedCacheKey) {
+  if (!["h264", "hevc", "vp9"].includes(codec) || !state.bytes || previewIndex == null) return;
+  if (state.health?.blockInspectionCodecs?.[codec] === false) return;
+  const key = dynamicBlockCacheKey(codec, previewIndex);
+  const existing = state.dynamicBlocks.get(key);
+  if (existing && (existing.status === "loading" || existing.status === "ready" || existing.status === "error")) {
+    return;
+  }
+  state.dynamicBlocks.set(key, { status: "loading" });
+  const controller = replaceController("block-inspect");
+  try {
+    const query = `/api/block-inspect?frame=${previewIndex}&codec=${encodeURIComponent(codec)}&width=${width}&height=${height}`;
+    const response = await fetch(query, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: state.bytes,
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const failure = await response.json().catch(() => ({ error: response.statusText }));
+      throw new Error(failure.error ?? `HTTP ${response.status}`);
+    }
+    const data = await response.json();
+    if (state.controllers.get("block-inspect") !== controller) return;
+    if (Array.isArray(data.blocks) && data.blocks.length > 0) {
+      state.dynamicBlocks.set(key, { status: "ready", data });
+    } else {
+      state.dynamicBlocks.set(key, { status: "error", message: "No coding blocks exported for this frame" });
+    }
+  } catch (error) {
+    if (state.controllers.get("block-inspect") !== controller) return;
+    if (error.name === "AbortError") state.dynamicBlocks.delete(key);
+    else state.dynamicBlocks.set(key, { status: "error", message: error.message });
+  } finally {
+    if (state.controllers.get("block-inspect") === controller) state.controllers.delete("block-inspect");
+  }
+  if (state.view === "frame" && picturePreviewTarget().cacheKey === expectedCacheKey) {
+    renderFramePreview();
+  }
 }
 
 function picturePreviewTarget() {
@@ -3138,6 +3201,14 @@ async function renderFramePreview() {
       ? `<label class="overlay-toggle"><input id="slice-grid-toggle" type="checkbox" ${sliceVisibleInitially ? "checked" : ""}> Slices (${sliceList.length})</label>`
       : "";
 
+    const frameOverlayData = frameOverlay;
+    const qpMax = frameOverlayData?.qpMax ?? (codec === "h264" || codec === "hevc" ? 51 : 255);
+    const dynamicKey = dynamicBlockCacheKey(codec, previewIndex);
+    const dynamicEntry = codec !== "av1" ? state.dynamicBlocks.get(dynamicKey) : null;
+    if (!hasBlocks && codec !== "av1" && !dynamicEntry) {
+      void ensureDynamicBlockOverlay(codec, previewIndex, width, height, cacheKey);
+    }
+
     const layerOption = (value, label) => {
       const available = (layerFeatures[value] === null || overlaySupportsFeature(layerFeatures[value]))
         && (value !== "quant-delta" || frameOverlay?.blocks.some((block) => Number.isFinite(block.quantDelta)));
@@ -3154,8 +3225,9 @@ async function renderFramePreview() {
     const motionSummary = blockStatistics?.motion ?? null;
     const motionFeatureAvailable = overlaySupportsFeature("motion-vector");
     const hasMotionVectors = motionFeatureAvailable && (motionSummary?.vectorCount ?? 0) > 0;
+    const qpLayerLabel = qpMax <= 51 ? "QP" : "QIndex";
     const layerControls = hasBlocks ? `<div class="block-controls">
-      <label ${activeMode.id === "info-overlays" ? "" : "hidden"}>Overlay <select id="block-layer">${activeMode.id === "info-overlays" ? `${layerOption("qindex", "QIndex")}${layerOption("quant-delta", "Q delta")}` : layerOption(activeMode.layer, activeMode.label)}</select></label>
+      <label ${activeMode.id === "info-overlays" ? "" : "hidden"}>Overlay <select id="block-layer">${activeMode.id === "info-overlays" ? `${layerOption("qindex", qpLayerLabel)}${layerOption("quant-delta", "QP delta")}` : layerOption(activeMode.layer, activeMode.label)}</select></label>
       <label><input id="block-borders" type="checkbox" ${state.showBlockBorders ? "checked" : ""}>Block borders</label>
       <label>Labels <select id="block-labels" ${["mode", "coefficients", "motion"].includes(state.overlayLayer) ? "" : "disabled"}>${[["auto", "Auto"], ["selected", "Selected block"], ["off", "Off"]].map(([value, label]) => `<option value="${value}" ${state.blockLabels === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
       <label class="motion-toggle" title="Show prediction offsets from each block center. Expand Motion vector guide for units and reference colors."><input id="mv-toggle" type="checkbox" ${state.showMotionVectors && hasMotionVectors ? "checked" : ""} ${hasMotionVectors ? "" : "disabled"}>Motion vectors</label>
@@ -3188,7 +3260,11 @@ async function renderFramePreview() {
     const blockStatisticsPanel = blockStatistics ? renderBlockStatisticsPanel(blockStatistics, motionLegend) : "";
     const visibleBlockCount = blockStatistics?.filterCounts[state.blockVisibilityFilter] ?? 0;
     const noBlocksMessage = codec !== "av1"
-      ? `${codecDisplayName(codec)} structural inspection active${useFfmpegMv ? " · FFmpeg codecview motion vectors" : tileLayout ? ` · ${tileLayout.tileCols}×${tileLayout.tileRows} tiles` : sliceList.length ? ` · ${sliceList.length} slice${sliceList.length === 1 ? "" : "s"}` : ""}.`
+      ? (dynamicEntry?.status === "loading" || (!dynamicEntry && state.health?.blockInspectionCodecs?.[codec] !== false))
+        ? `Decoding ${codecDisplayName(codec)} block partitions, prediction modes, motion vectors, and QP…`
+        : dynamicEntry?.status === "error"
+          ? `${codecDisplayName(codec)} structural view (${dynamicEntry.message}).`
+          : `${codecDisplayName(codec)} structural inspection active${useFfmpegMv ? " · FFmpeg codecview motion vectors" : tileLayout ? ` · ${tileLayout.tileCols}×${tileLayout.tileRows} tiles` : sliceList.length ? ` · ${sliceList.length} slice${sliceList.length === 1 ? "" : "s"}` : ""}.`
       : target.picture?.hidden
         ? "Block data unavailable for this picture. Hidden-picture overlays have not been exported."
         : state.report.blockInspection?.status === "failed"
@@ -3270,7 +3346,7 @@ async function renderFramePreview() {
       else state.showSliceGrid = event.target.checked;
       syncSliceOverlayVisibility();
     });
-    if (hasBlocks) setupBlockOverlay(frameOverlay.blocks, width, height, hasMotionVectors, { tileLayout, sbSize, syncTileOverlayVisibility });
+    if (hasBlocks) setupBlockOverlay(frameOverlay.blocks, width, height, hasMotionVectors, { tileLayout, sbSize, cuLabel, codec, qpMax, syncTileOverlayVisibility });
     const previewViewport = elements.viewportContent.querySelector(".preview-scroll");
     previewViewport.tabIndex = 0;
     previewViewport.setAttribute("aria-label", "Frame viewer. Wheel or +/- to zoom. Drag or arrow keys to pan. Home centers; 0 or double-click fits the picture.");
@@ -3335,7 +3411,7 @@ function setupBlockOverlay(
   width,
   height,
   motionVectorsAvailable = false,
-  { tileLayout = null, sbSize = 64, syncTileOverlayVisibility = null } = {},
+  { tileLayout = null, sbSize = 64, cuLabel = "SB", codec = "av1", qpMax = 255, syncTileOverlayVisibility = null } = {},
 ) {
   releaseBlockRenderer();
   const canvas = elements.viewportContent.querySelector(".block-overlay");
@@ -3497,7 +3573,7 @@ function setupBlockOverlay(
     const paint = () => {
       if (state.blockRenderer !== renderer) return;
       legend.innerHTML = "";
-      const legendEntries = [...blockLayerLegend(state.overlayLayer)];
+      const legendEntries = [...blockLayerLegend(state.overlayLayer, { qpMax, codec })];
       if (state.overlayLayer === "partition") {
         if (tileLayout && state.showTileGrid) {
           legendEntries.push({
@@ -3507,7 +3583,7 @@ function setupBlockOverlay(
         }
         if (state.showSuperblockGrid) {
           legendEntries.push({
-            label: `Superblock grid (${sbSize}×${sbSize})`,
+            label: `${cuLabel} grid (${sbSize}×${sbSize})`,
             color: "#35d4ba",
           });
         }
@@ -3529,6 +3605,7 @@ function setupBlockOverlay(
       syncTileOverlayVisibility?.();
       renderer.render(visibleBlocks, {
       layer: state.overlayLayer,
+      qpMax,
       showBorders: state.overlayLayer === "motion" ? false : state.showBlockBorders,
       opacity: state.overlayOpacity,
       showMotionVectors: state.showMotionVectors && motionVectorsAvailable,
@@ -4713,8 +4790,8 @@ elements.compareInput.addEventListener("change", async () => {
   const [file] = elements.compareInput.files;
   elements.compareInput.value = "";
   if (!file || !state.report) return;
-  if (file.size > 64 * 1024 * 1024) {
-    showToast("Comparison stream exceeds the 64 MiB GUI limit");
+  if (file.size > 128 * 1024 * 1024) {
+    showToast("Comparison stream exceeds the 128 MiB GUI limit");
     return;
   }
   abortOperations("compare-analysis", "compare", "compare-preview");

@@ -766,6 +766,30 @@ export function analyzeMatroskaPackets(buffer, probe, sourceName = "<memory>", {
   return report;
 }
 
+const ISOBMFF_LEADING_BOXES = new Set(["ftyp", "wide", "free", "moov", "mdat", "skip", "styp", "pnot"]);
+
+function isIsoBmffContainer(buffer) {
+  if (buffer.length < 12) return false;
+  const boxType = buffer.toString("ascii", 4, 8);
+  if (!ISOBMFF_LEADING_BOXES.has(boxType)) return false;
+  const size = buffer.readUInt32BE(0);
+  return size === 0 || size === 1 || (size >= 8 && size <= buffer.length + 1024 * 1024);
+}
+
+function isMpegTsContainer(buffer) {
+  if (buffer.length >= 377 && buffer[0] === 0x47 && buffer[188] === 0x47 && buffer[376] === 0x47) return true;
+  if (buffer.length >= 389 && buffer[4] === 0x47 && buffer[196] === 0x47 && buffer[388] === 0x47) return true;
+  return false;
+}
+
+function isFlvContainer(buffer) {
+  return buffer.length >= 9 && buffer.toString("ascii", 0, 3) === "FLV" && buffer[3] === 0x01;
+}
+
+function isAviContainer(buffer) {
+  return buffer.length >= 12 && buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "AVI ";
+}
+
 export function detectInputFormat(buffer) {
   if (!Buffer.isBuffer(buffer)) {
     throw new TypeError("detectInputFormat expects a Buffer");
@@ -773,11 +797,20 @@ export function detectInputFormat(buffer) {
   if (buffer.length >= 4 && buffer.toString("ascii", 0, 4) === IVF_SIGNATURE) {
     return InputFormat.IVF;
   }
-  if (buffer.length >= 12 && buffer.toString("ascii", 4, 8) === "ftyp") {
+  if (isIsoBmffContainer(buffer)) {
     return InputFormat.ISOBMFF;
   }
   if (buffer.length >= 4 && buffer.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) {
     return InputFormat.MATROSKA;
+  }
+  if (isFlvContainer(buffer)) {
+    return InputFormat.FLV;
+  }
+  if (isAviContainer(buffer)) {
+    return InputFormat.AVI;
+  }
+  if (isMpegTsContainer(buffer)) {
+    return InputFormat.MPEGTS;
   }
   if (isHevcAnnexB(buffer)) {
     return InputFormat.HEVC_ANNEXB;
@@ -817,9 +850,87 @@ export function analyzeBuffer(
     diagnostics: [diagnostic(
       "CONTAINER_PROBE_REQUIRED",
       Severity.FATAL,
-      "MP4/WebM input requires asynchronous ffprobe packet indexing",
+      "Container input requires asynchronous ffprobe packet indexing",
     )],
   });
+}
+
+function resolveFfmpegFromFfprobe(ffprobePath) {
+  if (!ffprobePath || ffprobePath === "ffprobe") return "ffmpeg";
+  const dir = path.dirname(ffprobePath);
+  const base = path.basename(ffprobePath).replace(/ffprobe/i, "ffmpeg");
+  return path.join(dir, base);
+}
+
+async function extractElementaryStreamWithFfmpeg(buffer, stream, { ffprobePath = "ffprobe", signal = null, timeoutMs = 30000 } = {}) {
+  const [{ spawn }, { mkdtemp, rm, writeFile }, osMod] = await Promise.all([
+    import("node:child_process"),
+    import("node:fs/promises"),
+    import("node:os"),
+  ]);
+  const codec = String(stream?.codec_name ?? "").toLowerCase();
+  const ffmpegBin = resolveFfmpegFromFfprobe(ffprobePath);
+  const tempDir = await mkdtemp(path.join(osMod.default.tmpdir(), "ova-demux-"));
+  const inputPath = path.join(tempDir, "input.media");
+  try {
+    await writeFile(inputPath, buffer);
+    const outputArgs = codec === "h264"
+      ? ["-bsf:v", "h264_mp4toannexb", "-f", "h264", "pipe:1"]
+      : (codec === "hevc" || codec === "h265")
+        ? ["-bsf:v", "hevc_mp4toannexb", "-f", "hevc", "pipe:1"]
+        : ["-f", "ivf", "pipe:1"];
+    const args = [
+      "-hide_banner", "-loglevel", "error",
+      "-i", inputPath,
+      "-map", `0:${stream.index ?? 0}`,
+      "-c:v", "copy",
+      ...outputArgs,
+    ];
+    return await new Promise((resolve, reject) => {
+      const child = spawn(ffmpegBin, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      const chunks = [];
+      const errors = [];
+      let totalBytes = 0;
+      let settled = false;
+      const finish = (err, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        if (err) reject(err); else resolve(val);
+      };
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        finish(new Error(`ffmpeg stream extraction timed out after ${timeoutMs} ms`));
+      }, timeoutMs);
+      const onAbort = () => {
+        child.kill("SIGKILL");
+        finish(new Error("ffmpeg stream extraction cancelled"));
+      };
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener("abort", onAbort, { once: true });
+      child.stdout.on("data", (chunk) => {
+        totalBytes += chunk.length;
+        if (totalBytes > 256 * 1024 * 1024) {
+          child.kill("SIGKILL");
+          finish(new Error("extracted elementary stream exceeds limit"));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      child.stderr.on("data", (chunk) => { if (errors.length < 32) errors.push(chunk); });
+      child.on("error", (err) => finish(err));
+      child.on("close", (code) => {
+        if (code !== 0 || totalBytes === 0) {
+          finish(new Error(Buffer.concat(errors).toString("utf8").trim() || `ffmpeg exited with code ${code}`));
+          return;
+        }
+        finish(null, Buffer.concat(chunks, totalBytes));
+      });
+    });
+  } finally {
+    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 export async function analyzeMediaBuffer(
@@ -836,17 +947,79 @@ export async function analyzeMediaBuffer(
   validateAnalysisBudgets(maxObus, maxSyntaxNodes, maxFrames);
   const normalizedSourceName = sourceName === "<memory>" ? sourceName : path.basename(sourceName);
   const format = detectInputFormat(buffer);
-  if (![InputFormat.ISOBMFF, InputFormat.MATROSKA].includes(format)) {
+  const containerFormats = [InputFormat.ISOBMFF, InputFormat.MATROSKA, InputFormat.MPEGTS, InputFormat.FLV, InputFormat.AVI];
+  if (!containerFormats.includes(format)) {
     return analyzeBuffer(buffer, { sourceName: normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames });
   }
-  const usesNativeDemux = nativeDemuxWorkerExecutable !== null;
-  const metadata = !usesNativeDemux
-    ? await probe(buffer, { signal, ffprobePath })
-    : nativeDemuxResultToProbe(await nativeDemuxWorker(buffer, {
-      executable: nativeDemuxWorkerExecutable,
-      signal,
-      maximumRecords: Math.min(maxFrames, 250_000),
-    }));
+  if ([InputFormat.MPEGTS, InputFormat.FLV, InputFormat.AVI].includes(format)) {
+    const metadata = await probe(buffer, { signal, ffprobePath });
+    const stream = metadata.streams?.[0] ?? null;
+    const codec = String(stream?.codec_name ?? "").toLowerCase();
+    if (!stream || !["h264", "hevc", "h265", "vp9", "av1"].includes(codec)) {
+      return finalizeReport({
+        source: sourceRecord(buffer, normalizedSourceName, format),
+        container: stream ? {
+          type: format,
+          codec: stream.codec_name ?? null,
+          width: stream.width ?? null,
+          height: stream.height ?? null,
+          timebase: stream.time_base ?? null,
+          streamIndex: stream.index ?? 0,
+        } : null,
+        frames: [],
+        obus: [],
+        syntaxNodes: [],
+        diagnostics: [diagnostic(
+          stream ? "CONTAINER_CODEC_UNSUPPORTED" : "CONTAINER_VIDEO_STREAM_MISSING",
+          Severity.FATAL,
+          stream
+            ? `Video codec is ${stream.codec_name ?? "unknown"}, supported codecs: av1, h264, hevc, vp9`
+            : `No supported video stream was found in ${format} input`,
+        )],
+      });
+    }
+    const elementary = await extractElementaryStreamWithFfmpeg(buffer, stream, { ffprobePath, signal });
+    let report;
+    if (codec === "h264") {
+      report = analyzeH264AnnexB(elementary, { sourceName: normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames });
+    } else if (codec === "hevc" || codec === "h265") {
+      report = analyzeHevcAnnexB(elementary, { sourceName: normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames });
+    } else {
+      report = analyzeIvf(elementary, normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames);
+    }
+    report.source.format = format;
+    report.source.size = buffer.length;
+    report.container = {
+      type: format,
+      codec: codec === "h265" ? "hevc" : codec,
+      width: stream.width ?? report.frames[0]?.headerSummary?.frameWidth ?? null,
+      height: stream.height ?? report.frames[0]?.headerSummary?.frameHeight ?? null,
+      timebase: stream.time_base ?? null,
+      streamIndex: stream.index ?? 0,
+    };
+    report.provenance.demux = { implementation: "ffprobe-ffmpeg-remux" };
+    return report;
+  }
+  let usesNativeDemux = nativeDemuxWorkerExecutable !== null;
+  let metadata;
+  if (usesNativeDemux) {
+    try {
+      metadata = nativeDemuxResultToProbe(await nativeDemuxWorker(buffer, {
+        executable: nativeDemuxWorkerExecutable,
+        signal,
+        maximumRecords: Math.min(maxFrames, 250_000),
+      }));
+    } catch (error) {
+      if (error?.code === "NATIVE_DEMUX_UNSUPPORTED" || /no AV1 video stream/i.test(String(error?.message ?? ""))) {
+        usesNativeDemux = false;
+        metadata = await probe(buffer, { signal, ffprobePath });
+      } else {
+        throw error;
+      }
+    }
+  } else {
+    metadata = await probe(buffer, { signal, ffprobePath });
+  }
   const report = format === InputFormat.ISOBMFF
     ? analyzeIsoBmffPackets(buffer, metadata, normalizedSourceName, { maxObus, maxSyntaxNodes, maxFrames })
     : analyzeMatroskaPackets(buffer, metadata, normalizedSourceName, { maxObus, maxSyntaxNodes, maxFrames });

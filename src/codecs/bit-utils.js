@@ -220,7 +220,10 @@ const CONTAINER_BOX_TYPES = new Set([
   "moov", "trak", "mdia", "minf", "stbl", "edts", "dinf", "udta", "meta",
 ]);
 const SAMPLE_ENTRY_BOX_TYPES = new Set([
-  "avc1", "avc3", "hvc1", "hev1", "vp09", "av01", "encv",
+  "avc1", "avc2", "avc3", "avc4",
+  "hvc1", "hvc2", "hev1", "hev2",
+  "dvh1", "dvhe", "dvav", "dva1",
+  "vp09", "av01", "encv",
 ]);
 
 /**

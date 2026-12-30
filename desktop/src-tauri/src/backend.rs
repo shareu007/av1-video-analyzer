@@ -101,6 +101,9 @@ pub struct RuntimeResolution {
     pub ffmpeg_source: String,
     pub native_demux_worker: Option<PathBuf>,
     pub native_inspection_worker: Option<PathBuf>,
+    pub ff_block_inspector: Option<PathBuf>,
+    pub hevc_inspector: Option<PathBuf>,
+    pub vp9_inspector: Option<PathBuf>,
     pub snapshot_dir: PathBuf,
 }
 
@@ -255,6 +258,18 @@ pub fn resolve_runtime_paths(
         &runtime_roots,
         &native_worker_filename("ova_inspection_worker"),
     );
+    let ff_block_inspector = find_bundled_native_worker(
+        &runtime_roots,
+        &native_worker_filename("ova_ff_block_inspector"),
+    );
+    let hevc_inspector = find_bundled_native_worker(
+        &runtime_roots,
+        &native_worker_filename("ova_hevc_inspector"),
+    );
+    let vp9_inspector = find_bundled_native_worker(
+        &runtime_roots,
+        &native_worker_filename("ova_vp9_inspector"),
+    );
 
     Ok(RuntimeResolution {
         backend_root,
@@ -264,6 +279,9 @@ pub fn resolve_runtime_paths(
         ffmpeg_source,
         native_demux_worker,
         native_inspection_worker,
+        ff_block_inspector,
+        hevc_inspector,
+        vp9_inspector,
         snapshot_dir,
     })
 }
@@ -452,6 +470,15 @@ pub fn spawn_backend(resolution: RuntimeResolution) -> Result<RunningBackend, (S
     }
     if let Some(worker) = &resolution.native_inspection_worker {
         command.arg("--native-inspection-worker").arg(worker);
+    }
+    if let Some(inspector) = &resolution.ff_block_inspector {
+        command.env("OVA_FF_BLOCK_INSPECTOR", inspector);
+    }
+    if let Some(inspector) = &resolution.hevc_inspector {
+        command.env("OVA_HEVC_INSPECTOR", inspector);
+    }
+    if let Some(inspector) = &resolution.vp9_inspector {
+        command.env("OVA_VP9_INSPECTOR", inspector);
     }
 
     let mut prepend_dirs = Vec::new();

@@ -173,25 +173,43 @@ export function blockAnalysisLabel(block, layer) {
   return "";
 }
 
-function colorFor(block, layer, opacity) {
+function colorFor(block, layer, opacity, qpMax = 255) {
   if (layer === "none" || layer === "partition" || layer === "motion") return [0, 0, 0, 0];
   if (layer === "coefficients") {
     return [...coefficientActivity(block).color, opacity];
   }
-  if (layer === "mode" && /^INTRA_\d+$/.test(block.intraMode ?? "")) {
-    const code = Number(block.intraMode.slice(6));
-    if (code < 13) return [0.25 + (code % 3) * 0.25, 0.4 + (code % 4) * 0.15, 0.25 + (code % 5) * 0.15, opacity];
+  if (layer === "mode" && block.intraMode) {
+    const intra = String(block.intraMode);
+    if (/^INTRA_\d+$/.test(intra)) {
+      const code = Number(intra.slice(6));
+      if (code < 13) return [0.25 + (code % 3) * 0.25, 0.4 + (code % 4) * 0.15, 0.25 + (code % 5) * 0.15, opacity];
+    }
+    if (intra === "I_4x4") return [0.95, 0.45, 0.35, opacity];
+    if (intra === "I_8x8") return [0.85, 0.68, 0.25, opacity];
+    if (intra === "I_16x16") return [0.21, 0.83, 0.73, opacity];
+    if (intra === "I_PCM") return [0.88, 0.35, 0.82, opacity];
+    if (intra === "Planar") return [0.21, 0.83, 0.73, opacity];
+    if (intra === "DC") return [0.35, 0.78, 0.95, opacity];
+    if (intra.startsWith("Horizontal")) return [0.30, 0.85, 0.50, opacity];
+    if (intra.startsWith("Vertical")) return [0.75, 0.52, 0.98, opacity];
+    const ang = /^Angular_(\d+)$/.exec(intra);
+    if (ang) {
+      const code = Number(ang[1]);
+      return [0.25 + (code % 3) * 0.24, 0.42 + (code % 4) * 0.14, 0.28 + (code % 5) * 0.14, opacity];
+    }
   }
   if (layer === "qindex") {
     if (block.qindex === null || block.qindex === undefined) return [0.51, 0.59, 0.66, opacity];
-    const normalized = (block.qindex ?? 0) / 255;
+    const scale = Number.isFinite(qpMax) && qpMax > 0 ? qpMax : 255;
+    const normalized = Math.max(0, Math.min(1, (block.qindex ?? 0) / scale));
     return [normalized, 0.25 + (1 - normalized) * 0.55, 1 - normalized, opacity];
   }
   if (layer === "quant-delta") {
     if (block.quantDelta === null || block.quantDelta === undefined) {
       return [0.51, 0.59, 0.66, opacity];
     }
-    const magnitude = Math.min(1, Math.abs(block.quantDelta) / 255);
+    const deltaScale = qpMax <= 51 ? 12 : 64;
+    const magnitude = Math.min(1, Math.abs(block.quantDelta) / deltaScale);
     return block.quantDelta < 0
       ? [1 - magnitude * 0.75, 1 - magnitude * 0.4, 1, opacity]
       : [1, 1 - magnitude * 0.7, 1 - magnitude * 0.85, opacity];
@@ -202,7 +220,7 @@ function colorFor(block, layer, opacity) {
   return [...rgb, opacity];
 }
 
-export function buildBlockInstanceData(blocks, { layer = "mode", opacity = 0.28 } = {}) {
+export function buildBlockInstanceData(blocks, { layer = "mode", opacity = 0.28, qpMax = 255 } = {}) {
   const rects = new Float32Array(blocks.length * 4);
   const colors = new Float32Array(blocks.length * 4);
   for (let index = 0; index < blocks.length; index += 1) {
@@ -212,7 +230,7 @@ export function buildBlockInstanceData(blocks, { layer = "mode", opacity = 0.28 
     rects[offset + 1] = block.y;
     rects[offset + 2] = block.width;
     rects[offset + 3] = block.height;
-    const color = colorFor(block, layer, opacity);
+    const color = colorFor(block, layer, opacity, qpMax);
     colors[offset] = color[0];
     colors[offset + 1] = color[1];
     colors[offset + 2] = color[2];
@@ -221,8 +239,31 @@ export function buildBlockInstanceData(blocks, { layer = "mode", opacity = 0.28 
   return { rects, colors };
 }
 
-export function blockLayerLegend(layer) {
-  if (layer === "mode") return [...INTRA_NAMES.map((label, code) => ({ label, color: `rgb(${colorFor({ intraMode: `INTRA_${code}` }, "mode", 1).slice(0, 3).map((v) => Math.round(v * 255)).join(",")})` })), { label: "Inter prediction", color: "#4ba4ff" }, { label: "Skip", color: "#ffb547" }];
+export function blockLayerLegend(layer, { qpMax = 255, codec = "av1" } = {}) {
+  if (layer === "mode") {
+    if (codec === "h264") {
+      return [
+        { label: "I_4x4", color: "rgb(242,115,89)" },
+        { label: "I_8x8", color: "rgb(217,173,64)" },
+        { label: "I_16x16", color: "rgb(54,212,186)" },
+        { label: "I_PCM", color: "rgb(224,89,209)" },
+        { label: "Inter (L0/L1/Bi)", color: "#4ba4ff" },
+        { label: "Skip", color: "#ffb547" },
+      ];
+    }
+    if (codec === "hevc") {
+      return [
+        { label: "Planar", color: "rgb(54,212,186)" },
+        { label: "DC", color: "rgb(89,199,242)" },
+        { label: "Horizontal", color: "rgb(77,217,128)" },
+        { label: "Vertical", color: "rgb(191,133,250)" },
+        { label: "Angular", color: "rgb(186,143,107)" },
+        { label: "Inter (L0/L1/Bi)", color: "#4ba4ff" },
+        { label: "Skip", color: "#ffb547" },
+      ];
+    }
+    return [...INTRA_NAMES.map((label, code) => ({ label, color: `rgb(${colorFor({ intraMode: `INTRA_${code}` }, "mode", 1).slice(0, 3).map((v) => Math.round(v * 255)).join(",")})` })), { label: "Inter prediction", color: "#4ba4ff" }, { label: "Skip", color: "#ffb547" }];
+  }
   if (layer === "motion") return [{ label: "Motion vectors · reference colors in Block statistics", color: null }];
   if (layer === "coefficients") return [
     { count: 0, label: "0 = Zero" }, { count: 5, label: "S = Sparse · >0–5%" },
@@ -231,11 +272,14 @@ export function blockLayerLegend(layer) {
   ].map(({ count, label }) => ({ label, color: coefficientActivity({ coeffNonZero: count, width: 10, height: 10 }).cssColor }));
   if (layer === "none") return [{ label: "Original frame · no block overlay", color: null }];
   if (layer === "partition") return [{ label: "Coding block boundaries", color: "#38bdf8" }];
-  if (layer === "qindex") return [
-    { label: "QIndex 0", color: "rgb(0,204,255)" },
-    { label: "QIndex 255", color: "rgb(255,64,0)" },
-    { label: "Not available", color: "#8296a8" },
-  ];
+  if (layer === "qindex") {
+    const labelPrefix = qpMax <= 51 ? "QP" : "QIndex";
+    return [
+      { label: `${labelPrefix} 0`, color: "rgb(0,204,255)" },
+      { label: `${labelPrefix} ${qpMax}`, color: "rgb(255,64,0)" },
+      { label: "Not available", color: "#8296a8" },
+    ];
+  }
   if (layer === "quant-delta") return [
     { label: "Negative delta", color: "#4099ff" }, { label: "0", color: "#cbd5e1" },
     { label: "Positive delta", color: "#ff4d26" }, { label: "Not available", color: "#8296a8" },
@@ -266,7 +310,7 @@ export class CanvasBlockOverlayRenderer {
   }
 
   render(blocks, options = {}) {
-    const { layer = "mode", opacity = 0.28, showBorders = true } = options;
+    const { layer = "mode", opacity = 0.28, showBorders = true, qpMax = 255 } = options;
     const bounds = this.canvas.getBoundingClientRect();
     const raster = overlayRasterSize(bounds, globalThis.devicePixelRatio ?? 1);
     this.canvas.width = raster.width;
@@ -275,7 +319,7 @@ export class CanvasBlockOverlayRenderer {
     ctx.setTransform(this.canvas.width / this.width, 0, 0, this.canvas.height / this.height, 0, 0);
     const pixel = this.width / Math.max(bounds.width, 1);
     for (const block of blocks) {
-      const [r, g, b, a] = colorFor(block, layer, opacity);
+      const [r, g, b, a] = colorFor(block, layer, opacity, qpMax);
       ctx.fillStyle = `rgba(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)},${a})`;
       ctx.fillRect(block.x, block.y, block.width, block.height);
       if (layer !== "none" && (showBorders || layer === "partition")) {
@@ -495,6 +539,7 @@ export class BlockOverlayRenderer {
   render(blocks, {
     layer = "mode",
     opacity = 0.28,
+    qpMax = 255,
     showMotionVectors = false,
     motionVectorComponent = "all",
     motionVectorScale = 1,
@@ -503,7 +548,7 @@ export class BlockOverlayRenderer {
     selectedBlockId = null,
     showBorders = true,
   } = {}) {
-    const { rects, colors } = buildBlockInstanceData(blocks, { layer, opacity });
+    const { rects, colors } = buildBlockInstanceData(blocks, { layer, opacity, qpMax });
     const bounds = this.canvas.getBoundingClientRect();
     const { width: rasterWidth, height: rasterHeight, ratio } = overlayRasterSize(bounds, globalThis.devicePixelRatio ?? 1);
     this.canvas.width = rasterWidth;

@@ -24,6 +24,21 @@ const WORKERS = Object.freeze({
     environmentVariable: "OVA_NATIVE_INSPECTION_WORKER",
     legacyEnvironmentVariable: "AV1SCOPE_NATIVE_INSPECTION_WORKER",
   },
+  ffBlockInspector: {
+    basename: "ova_ff_block_inspector",
+    environmentVariable: "OVA_FF_BLOCK_INSPECTOR",
+    legacyEnvironmentVariable: "AV1SCOPE_FF_BLOCK_INSPECTOR",
+  },
+  hevcInspector: {
+    basename: "ova_hevc_inspector",
+    environmentVariable: "OVA_HEVC_INSPECTOR",
+    legacyEnvironmentVariable: "AV1SCOPE_HEVC_INSPECTOR",
+  },
+  vp9Inspector: {
+    basename: "ova_vp9_inspector",
+    environmentVariable: "OVA_VP9_INSPECTOR",
+    legacyEnvironmentVariable: "AV1SCOPE_VP9_INSPECTOR",
+  },
 });
 
 function workerDefinition(kind) {
@@ -230,7 +245,7 @@ export async function resolveGuiNativeWorkers(options = {}, {
   const resolvedDemuxCandidates = ffmpegBundle.available
     ? [ffmpegBundle.artifacts.demuxWorker, ...defaultDemuxCandidates]
     : defaultDemuxCandidates;
-  const [demux, inspection] = await Promise.all([
+  const [demux, inspection, ffBlockInspector, hevcInspector, vp9Inspector] = await Promise.all([
     discoverNativeWorker("demux", {
       explicitPath: options.nativeDemuxWorkerExecutable ?? null,
       disabled,
@@ -246,6 +261,27 @@ export async function resolveGuiNativeWorkers(options = {}, {
         ?? defaultNativeWorkerCandidates("inspection", { platform }),
       platform,
     }),
+    discoverNativeWorker("ffBlockInspector", {
+      explicitPath: options.ffBlockInspectorExecutable ?? null,
+      disabled,
+      environment,
+      candidatePaths: defaultNativeWorkerCandidates("ffBlockInspector", { platform }),
+      platform,
+    }),
+    discoverNativeWorker("hevcInspector", {
+      explicitPath: options.hevcInspectorExecutable ?? null,
+      disabled,
+      environment,
+      candidatePaths: defaultNativeWorkerCandidates("hevcInspector", { platform }),
+      platform,
+    }),
+    discoverNativeWorker("vp9Inspector", {
+      explicitPath: options.vp9InspectorExecutable ?? null,
+      disabled,
+      environment,
+      candidatePaths: defaultNativeWorkerCandidates("vp9Inspector", { platform }),
+      platform,
+    }),
   ]);
   return {
     ...options,
@@ -254,7 +290,10 @@ export async function resolveGuiNativeWorkers(options = {}, {
     ffmpegBundleDiscovery: ffmpegBundle,
     nativeDemuxWorkerExecutable: demux.path,
     nativeInspectionWorkerExecutable: inspection.path,
-    nativeWorkerDiscovery: { demux, inspection },
+    ffBlockInspectorExecutable: ffBlockInspector.available ? ffBlockInspector.path : null,
+    hevcInspectorExecutable: hevcInspector.available ? hevcInspector.path : null,
+    vp9InspectorExecutable: vp9Inspector.available ? vp9Inspector.path : null,
+    nativeWorkerDiscovery: { demux, inspection, ffBlockInspector, hevcInspector, vp9Inspector },
     nativeWorkersResolved: true,
   };
 }

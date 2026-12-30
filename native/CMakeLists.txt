@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ova_native_adapters VERSION 0.1.0 LANGUAGES C)
+project(ova_native_adapters VERSION 0.1.0 LANGUAGES C CXX)
 
 set(
   OVA_INSPECTION_ADAPTER_LIBRARY ""
@@ -24,6 +24,30 @@ set(
 set(
   OVA_LIBAOM_LIBRARY ""
   CACHE FILEPATH "Pinned CONFIG_INSPECTION=1 libaom library"
+)
+set(
+  OVA_FFMPEG_INCLUDE_DIR ""
+  CACHE PATH "FFmpeg include directory for ova_ff_block_inspector"
+)
+set(
+  OVA_FFMPEG_LIB_DIR ""
+  CACHE PATH "FFmpeg lib directory containing avformat/avcodec/avutil import libs"
+)
+set(
+  OVA_LIBDE265_SOURCE_DIR ""
+  CACHE PATH "libde265 source tree for ova_hevc_inspector"
+)
+set(
+  OVA_LIBDE265_BUILD_DIR ""
+  CACHE PATH "libde265 build tree containing libde265/de265-version.h"
+)
+set(
+  OVA_LIBDE265_LIBRARY ""
+  CACHE FILEPATH "Static libde265 library for ova_hevc_inspector"
+)
+set(
+  OVA_LIBVPX_SOURCE_DIR ""
+  CACHE PATH "libvpx source tree for ova_vp9_inspector"
 )
 
 option(OVA_BUILD_FFMPEG_DEMUX "Build FFmpeg demux adapter and worker" ON)
@@ -320,4 +344,143 @@ install(
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 endif()
+
+# ---------------------------------------------------------------------------
+# Multi-codec Block Inspectors (H.264 via FFmpeg, H.265 via libde265, VP9 via libvpx)
+# ---------------------------------------------------------------------------
+
+if(OVA_FFMPEG_INCLUDE_DIR AND OVA_FFMPEG_LIB_DIR)
+  add_executable(ova_ff_block_inspector ova_ff_block_inspector.c)
+  target_compile_features(ova_ff_block_inspector PRIVATE c_std_11)
+  target_include_directories(ova_ff_block_inspector PRIVATE "${OVA_FFMPEG_INCLUDE_DIR}")
+  find_library(OVA_AVFORMAT_LIB NAMES avformat avformat.lib PATHS "${OVA_FFMPEG_LIB_DIR}" NO_DEFAULT_PATH REQUIRED)
+  find_library(OVA_AVCODEC_LIB NAMES avcodec avcodec.lib PATHS "${OVA_FFMPEG_LIB_DIR}" NO_DEFAULT_PATH REQUIRED)
+  find_library(OVA_AVUTIL_LIB NAMES avutil avutil.lib PATHS "${OVA_FFMPEG_LIB_DIR}" NO_DEFAULT_PATH REQUIRED)
+  target_link_libraries(ova_ff_block_inspector PRIVATE "${OVA_AVFORMAT_LIB}" "${OVA_AVCODEC_LIB}" "${OVA_AVUTIL_LIB}")
+  if(UNIX)
+    target_link_libraries(ova_ff_block_inspector PRIVATE m)
+  endif()
+  if(MSVC)
+    target_compile_options(ova_ff_block_inspector PRIVATE /W3)
+  else()
+    target_compile_options(ova_ff_block_inspector PRIVATE -Wall -Wextra)
+  endif()
+  install(TARGETS ova_ff_block_inspector RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+elseif(OVA_BUILD_FFMPEG_DEMUX)
+  add_executable(ova_ff_block_inspector ova_ff_block_inspector.c)
+  target_compile_features(ova_ff_block_inspector PRIVATE c_std_11)
+  target_link_libraries(ova_ff_block_inspector PRIVATE PkgConfig::FFMPEG)
+  if(UNIX)
+    target_link_libraries(ova_ff_block_inspector PRIVATE m)
+  endif()
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(ova_ff_block_inspector PRIVATE -Wall -Wextra)
+  endif()
+  install(TARGETS ova_ff_block_inspector RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
+if(OVA_LIBDE265_SOURCE_DIR AND OVA_LIBDE265_BUILD_DIR AND OVA_LIBDE265_LIBRARY)
+  find_package(Threads REQUIRED)
+  add_executable(ova_hevc_inspector ova_hevc_inspector.cpp)
+  target_compile_features(ova_hevc_inspector PRIVATE cxx_std_17)
+  target_compile_definitions(ova_hevc_inspector PRIVATE LIBDE265_STATIC_BUILD)
+  target_include_directories(
+    ova_hevc_inspector
+    PRIVATE
+      "${OVA_LIBDE265_SOURCE_DIR}"
+      "${OVA_LIBDE265_BUILD_DIR}"
+      "${OVA_LIBDE265_SOURCE_DIR}/libde265"
+  )
+  target_link_libraries(ova_hevc_inspector PRIVATE "${OVA_LIBDE265_LIBRARY}" Threads::Threads)
+  if(MSVC)
+    target_compile_options(ova_hevc_inspector PRIVATE /W3)
+  else()
+    target_compile_options(ova_hevc_inspector PRIVATE -Wall)
+  endif()
+  install(TARGETS ova_hevc_inspector RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
+if(OVA_LIBVPX_SOURCE_DIR)
+  set(OVA_VPX_GENERIC_CONFIG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libvpx-generic")
+  set(OVA_LIBVPX_VP9_SOURCES
+    "${OVA_VPX_GENERIC_CONFIG_DIR}/vpx_config.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx/src/vpx_decoder.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx/src/vpx_encoder.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx/src/vpx_codec.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx/src/vpx_image.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_mem/vpx_mem.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_scale/generic/vpx_scale.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_scale/generic/yv12config.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_scale/generic/yv12extend.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_scale/generic/gen_scalers.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_scale/vpx_scale_rtcd.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_dsp/prob.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_dsp/bitreader.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_dsp/bitreader_buffer.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_dsp/intrapred.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_dsp/vpx_convolve.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_dsp/loopfilter.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_dsp/inv_txfm.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_dsp/skin_detection.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_dsp/vpx_dsp_rtcd.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_util/vpx_thread.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vpx_util/vpx_write_yuv_frame.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/vp9_iface_common.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_alloccommon.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_blockd.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_entropy.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_entropymode.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_entropymv.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_frame_buffers.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_idct.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_filter.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_pred_common.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_rtcd.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_scale.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_seg_common.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_tile_common.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_loopfilter.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_thread_common.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_mvref_common.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_quant_common.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_reconinter.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_reconintra.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_common_data.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/common/vp9_scan.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/vp9_dx_iface.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/decoder/vp9_decodemv.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/decoder/vp9_decodeframe.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/decoder/vp9_detokenize.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/decoder/vp9_decoder.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/decoder/vp9_dsubexp.c"
+    "${OVA_LIBVPX_SOURCE_DIR}/vp9/decoder/vp9_job_queue.c"
+  )
+  add_library(ova_libvpx_vp9 STATIC ${OVA_LIBVPX_VP9_SOURCES})
+  target_compile_features(ova_libvpx_vp9 PRIVATE c_std_99)
+  target_include_directories(
+    ova_libvpx_vp9
+    PUBLIC
+      "${OVA_VPX_GENERIC_CONFIG_DIR}"
+      "${OVA_LIBVPX_SOURCE_DIR}"
+  )
+  if(MSVC)
+    target_compile_options(ova_libvpx_vp9 PRIVATE /W0 /D_CRT_SECURE_NO_WARNINGS)
+  else()
+    target_compile_options(ova_libvpx_vp9 PRIVATE -w)
+  endif()
+
+  add_executable(ova_vp9_inspector ova_vp9_inspector.c)
+  target_compile_features(ova_vp9_inspector PRIVATE c_std_99)
+  target_link_libraries(ova_vp9_inspector PRIVATE ova_libvpx_vp9)
+  if(UNIX)
+    target_link_libraries(ova_vp9_inspector PRIVATE m)
+  endif()
+  if(MSVC)
+    target_compile_options(ova_vp9_inspector PRIVATE /W3 /D_CRT_SECURE_NO_WARNINGS)
+  else()
+    target_compile_options(ova_vp9_inspector PRIVATE -Wall -Wextra)
+  endif()
+  install(TARGETS ova_vp9_inspector RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

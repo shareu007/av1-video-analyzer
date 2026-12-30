@@ -161,8 +161,8 @@ export async function createContainerFileSnapshotInput(
     sourceName = path.basename(inputPath),
   } = {},
 ) {
-  if (![InputFormat.ISOBMFF, InputFormat.MATROSKA].includes(format)) {
-    throw new RangeError("container file indexer requires ISOBMFF or Matroska format");
+  if (![InputFormat.ISOBMFF, InputFormat.MATROSKA, InputFormat.MPEGTS, InputFormat.FLV, InputFormat.AVI].includes(format)) {
+    throw new RangeError("container file indexer requires a supported container format");
   }
   throwIfFileIndexCancelled(signal);
   const handle = await open(inputPath, "r");
@@ -181,15 +181,19 @@ export async function createContainerFileSnapshotInput(
     "Streaming index stores packet and OBU ranges first; payload syntax is parsed later",
   )];
   const stream = metadata.streams?.[0] ?? null;
+  const supportedLargeCodecs = new Set(["av1", "h264", "hevc", "h265", "vp9"]);
+  const codecName = String(stream?.codec_name ?? "").toLowerCase();
+  const isAv1 = codecName === "av1";
+  const isSupportedCodec = supportedLargeCodecs.has(codecName);
   if (!stream) diagnostics.push(diagnostic(
     "ISOBMFF_VIDEO_STREAM_MISSING", Severity.FATAL,
     "No video stream was found in the container input",
   ));
-  else if (stream.codec_name !== "av1") diagnostics.push(diagnostic(
-    "ISOBMFF_CODEC_NOT_AV1", Severity.FATAL,
-    `Video codec is ${stream.codec_name ?? "unknown"}, expected av1`,
+  else if (!isSupportedCodec) diagnostics.push(diagnostic(
+    "ISOBMFF_CODEC_UNSUPPORTED", Severity.FATAL,
+    `Video codec is ${stream.codec_name ?? "unknown"}, supported codecs: av1, h264, hevc, vp9`,
   ));
-  const selected = stream?.codec_name === "av1"
+  const selected = isSupportedCodec
     ? (metadata.packets ?? []).filter(
       ({ stream_index: index }) => index === undefined || index === stream.index,
     )
@@ -243,17 +247,24 @@ export async function createContainerFileSnapshotInput(
         const actualSize = Math.min(declaredSize, available);
         const complete = start <= sourceSize && actualSize === declaredSize;
         const obuIds = [];
-        const scanState = {};
-        for await (const obu of scanObuFileRange(reader, {
-          start: Math.min(start, sourceSize),
-          end: Math.min(start + actualSize, sourceSize),
-          frameId,
-          allowUnsizedFinalObu: true,
-          maxObus: Math.max(0, maxObus - nextObuId),
-          nextObuId,
-          state: scanState,
-        })) obuIds.push(obu.obuId);
-        nextObuId = scanState.nextObuId;
+        const scanState = { limitReached: false, nextObuId };
+        if (isAv1) {
+          for await (const obu of scanObuFileRange(reader, {
+            start: Math.min(start, sourceSize),
+            end: Math.min(start + actualSize, sourceSize),
+            frameId,
+            allowUnsizedFinalObu: true,
+            maxObus: Math.max(0, maxObus - nextObuId),
+            nextObuId,
+            state: scanState,
+          })) obuIds.push(obu.obuId);
+          nextObuId = scanState.nextObuId;
+        } else if (nextObuId < maxObus) {
+          obuIds.push(nextObuId);
+          nextObuId += 1;
+        } else {
+          scanState.limitReached = true;
+        }
         state.frameCount += 1;
         state.allFramesComplete &&= complete;
         const record = {
@@ -302,22 +313,49 @@ export async function createContainerFileSnapshotInput(
         if (!Number.isSafeInteger(start) || start < 0 ||
             !Number.isSafeInteger(declaredSize) || declaredSize < 0) continue;
         const actualSize = Math.min(declaredSize, Math.max(0, sourceSize - start));
-        const scanState = {};
-        for await (const obu of scanObuFileRange(reader, {
-          start: Math.min(start, sourceSize),
-          end: Math.min(start + actualSize, sourceSize),
-          frameId,
-          allowUnsizedFinalObu: true,
-          maxObus: Math.max(0, maxObus - nextObuId),
-          nextObuId,
-          state: scanState,
-          onDiagnostic: (item) => diagnostics.push(item),
-        })) {
+        const complete = start <= sourceSize && actualSize === declaredSize;
+        const scanState = { limitReached: false, nextObuId };
+        if (isAv1) {
+          for await (const obu of scanObuFileRange(reader, {
+            start: Math.min(start, sourceSize),
+            end: Math.min(start + actualSize, sourceSize),
+            frameId,
+            allowUnsizedFinalObu: true,
+            maxObus: Math.max(0, maxObus - nextObuId),
+            nextObuId,
+            state: scanState,
+            onDiagnostic: (item) => diagnostics.push(item),
+          })) {
+            state.obuCount += 1;
+            state.allObusComplete &&= obu.complete;
+            yield obu;
+          }
+          nextObuId = scanState.nextObuId;
+        } else if (nextObuId < maxObus) {
+          const obuId = nextObuId;
+          nextObuId += 1;
           state.obuCount += 1;
-          state.allObusComplete &&= obu.complete;
-          yield obu;
+          state.allObusComplete &&= complete;
+          const unitRange = byteRange(Math.min(start, sourceSize), actualSize);
+          yield {
+            schemaVersion: SCHEMA_VERSION,
+            obuId,
+            frameId,
+            codec: codecName === "h265" ? "hevc" : codecName,
+            type: { code: 0, name: `${codecName.toUpperCase()}_ACCESS_UNIT` },
+            header: {},
+            byteRange: unitRange,
+            headerRange: byteRange(unitRange.start, 0),
+            sizeFieldRange: null,
+            payloadRange: unitRange,
+            declaredPayloadSize: declaredSize,
+            complete,
+            syntaxNodeIds: [],
+            syntaxStatus: "deferred",
+          };
+        } else {
+          scanState.limitReached = true;
         }
-        nextObuId = scanState.nextObuId;
         frameId += 1;
         if (declaredSize > actualSize || scanState.limitReached) break;
       }

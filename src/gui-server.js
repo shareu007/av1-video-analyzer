@@ -9,6 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { Worker } from "node:worker_threads";
 
 import { analyzeMediaBuffer } from "./analyzer.js";
+import { inspectFrameBlocks } from "./block-inspector.js";
 import { validateBlockOverlayDocument } from "./block-overlay.js";
 import {
   cleanupBlockOverlayStaging,
@@ -56,20 +57,20 @@ import {
 import { resolveGuiNativeWorkers } from "./native-worker-discovery.js";
 
 const DEFAULT_PUBLIC_DIRECTORY = DEFAULT_GUI_PUBLIC_DIRECTORY;
-const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
-const MAX_GUI_OBUS = 100_000;
-const MAX_GUI_SYNTAX_NODES = 200_000;
-const MAX_GUI_FRAMES = 100_000;
-const GUI_ANALYSIS_TIMEOUT_MS = 15_000;
+const MAX_UPLOAD_BYTES = 128 * 1024 * 1024;
+const MAX_GUI_OBUS = 250_000;
+const MAX_GUI_SYNTAX_NODES = 1_000_000;
+const MAX_GUI_FRAMES = 250_000;
+const GUI_ANALYSIS_TIMEOUT_MS = 60_000;
 const MAX_GUI_ANALYSIS_WORKERS = 2;
 const MAX_GUI_INDEX_WORKERS = 1;
 export const GUI_STREAM_UPLOAD_LIMIT_BYTES = 4 * 1024 * 1024 * 1024;
 const GUI_WORKER_RESOURCE_LIMITS = Object.freeze({
-  maxOldGenerationSizeMb: 256,
-  maxYoungGenerationSizeMb: 32,
+  maxOldGenerationSizeMb: 1024,
+  maxYoungGenerationSizeMb: 64,
   stackSizeMb: 8,
 });
-const MAX_PREVIEW_BYTES = 16 * 1024 * 1024;
+const MAX_PREVIEW_BYTES = 32 * 1024 * 1024;
 const MAX_LUMA_BYTES = 64 * 1024 * 1024;
 const MAX_PROCESS_ERROR_BYTES = 64 * 1024;
 const MAX_OVERLAY_JSON_BYTES = 16 * 1024 * 1024;
@@ -613,11 +614,8 @@ function isIsoBmffBuffer(input) {
 }
 
 async function withMediaInput(input, temporaryDirectory, runner) {
-  if (!isIsoBmffBuffer(input)) {
-    return runner("pipe:0", true);
-  }
   const tempDir = await mkdtemp(path.join(temporaryDirectory, "ova-media-"));
-  const tempPath = path.join(tempDir, "input.mp4");
+  const tempPath = path.join(tempDir, "input.media");
   try {
     await writeFile(tempPath, input);
     return await runner(tempPath, false);
@@ -651,7 +649,7 @@ function wrapMediaToolError(error, fallbackMessage) {
 export async function decodeFramePreview(
   input,
   frameIndex,
-  { ffmpegPath = "ffmpeg", timeoutMs = 15000, signal = null, temporaryDirectory = os.tmpdir(), overlay = null } = {},
+  { ffmpegPath = "ffmpeg", timeoutMs = 30000, signal = null, temporaryDirectory = os.tmpdir(), overlay = null } = {},
 ) {
   if (!Buffer.isBuffer(input)) throw new TypeError("decodeFramePreview expects a Buffer");
   if (!Number.isInteger(frameIndex) || frameIndex < 0) throw new RangeError("frame index must be non-negative");
@@ -666,6 +664,7 @@ export async function decodeFramePreview(
       ...(showMv ? ["-flags2", "+export_mvs"] : []),
       "-i", inputSpec,
       "-vf", vf, "-fps_mode", "passthrough", "-frames:v", "1",
+      "-pix_fmt", "rgb24",
       "-f", "image2pipe", "-vcodec", "png", "pipe:1",
     ];
     const child = spawn(ffmpegPath, args, {
@@ -1003,6 +1002,9 @@ export function createGuiServer({
   snapshotDirectory = null,
   nativeDemuxWorkerExecutable = null,
   nativeInspectionWorkerExecutable = null,
+  ffBlockInspectorExecutable = null,
+  hevcInspectorExecutable = null,
+  vp9InspectorExecutable = null,
   ffmpegPath = "ffmpeg",
   ffprobePath = "ffprobe",
   analyzeInWorker = analyzeGuiJsonInWorker,
@@ -1038,6 +1040,15 @@ export function createGuiServer({
   const nativeInspectionWorker = nativeInspectionWorkerExecutable === null
     ? null
     : path.resolve(nativeInspectionWorkerExecutable);
+  const ffBlockInspector = ffBlockInspectorExecutable === null
+    ? null
+    : path.resolve(ffBlockInspectorExecutable);
+  const hevcInspector = hevcInspectorExecutable === null
+    ? null
+    : path.resolve(hevcInspectorExecutable);
+  const vp9Inspector = vp9InspectorExecutable === null
+    ? null
+    : path.resolve(vp9InspectorExecutable);
   return createServer(async (request, response) => {
     try {
       const url = new URL(request.url, "http://localhost");
@@ -1067,6 +1078,12 @@ export function createGuiServer({
           blockInspection: nativeInspectionWorker === null
             ? { enabled: false }
             : { enabled: true, implementation: "ova-native-inspection-worker-v2", isolatedProcess: true },
+          blockInspectionCodecs: {
+            av1: nativeInspectionWorker !== null,
+            h264: ffBlockInspector !== null || Boolean(ffmpegPath),
+            hevc: hevcInspector !== null,
+            vp9: vp9Inspector !== null,
+          },
           snapshotStore: {
             enabled: snapshotRoot !== null,
             cacheGcMinimumAgeMs: DEFAULT_CACHE_GC_MINIMUM_AGE_MS,
@@ -1730,6 +1747,34 @@ export function createGuiServer({
           "x-content-type-options": "nosniff",
         });
         response.end(png);
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/block-inspect") {
+        const input = await readRequestBody(request);
+        const frameIndex = Number(url.searchParams.get("frame") ?? 0);
+        const codec = url.searchParams.get("codec") ?? "auto";
+        const widthParam = url.searchParams.get("width");
+        const heightParam = url.searchParams.get("height");
+        const width = widthParam ? Number(widthParam) : null;
+        const height = heightParam ? Number(heightParam) : null;
+        const result = await mediaGate.run(() => withClientAbort(request, response, async (controller) => {
+          try {
+            return await inspectFrameBlocks(input, frameIndex, {
+              codec,
+              width: Number.isInteger(width) && width > 0 ? width : null,
+              height: Number.isInteger(height) && height > 0 ? height : null,
+              ffmpegPath,
+              ffBlockInspectorPath: ffBlockInspector,
+              hevcInspectorPath: hevcInspector,
+              vp9InspectorPath: vp9Inspector,
+              signal: controller.signal,
+              temporaryDirectory,
+            });
+          } catch (error) {
+            throw wrapMediaToolError(error, "block inspection failed");
+          }
+        }));
+        sendJson(response, 200, result);
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/thumbnails") {

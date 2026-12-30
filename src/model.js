@@ -12,6 +12,9 @@ export const InputFormat = Object.freeze({
   LOW_OVERHEAD_OBU: "low_overhead_obu",
   H264_ANNEXB: "h264_annexb",
   HEVC_ANNEXB: "hevc_annexb",
+  MPEGTS: "mpegts",
+  FLV: "flv",
+  AVI: "avi",
 });
 
 export const Severity = Object.freeze({

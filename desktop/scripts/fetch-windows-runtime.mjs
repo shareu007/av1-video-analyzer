@@ -22,7 +22,8 @@ const RUNTIME_DEST = path.join(DESKTOP_DIR, "src-tauri", "resources", "runtime")
 const DEFAULT_NODE_VERSION = process.env.OVA_NODE_VERSION || process.env.AV1SCOPE_NODE_VERSION || "22.14.0";
 const DEFAULT_FFMPEG_URL = process.env.OVA_FFMPEG_URL
   || process.env.AV1SCOPE_FFMPEG_URL
-  || "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-8.1.zip";
+  || "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip";
+const FFMPEG_DEV_DEST = path.join(DESKTOP_DIR, "target", "ffmpeg-dev");
 
 function parseArgs(argv) {
   const options = {
@@ -172,11 +173,31 @@ async function fetchWindowsFfmpeg(ffmpegUrl, workDir) {
     throw new Error("ffmpeg.exe or ffprobe.exe not found inside FFmpeg archive");
   }
 
+  const ffmpegBinDir = path.dirname(ffmpegExe);
+  const ffmpegRootDir = path.dirname(ffmpegBinDir);
   const ffmpegBinDest = path.join(RUNTIME_DEST, "ffmpeg", "bin");
   await rm(path.join(RUNTIME_DEST, "ffmpeg"), { recursive: true, force: true });
   await mkdir(ffmpegBinDest, { recursive: true });
   await cp(ffmpegExe, path.join(ffmpegBinDest, "ffmpeg.exe"));
   await cp(ffprobeExe, path.join(ffmpegBinDest, "ffprobe.exe"));
+  const binEntries = await readdir(ffmpegBinDir, { withFileTypes: true });
+  for (const entry of binEntries) {
+    if (entry.isFile() && entry.name.toLowerCase().endsWith(".dll")) {
+      await cp(path.join(ffmpegBinDir, entry.name), path.join(ffmpegBinDest, entry.name));
+    }
+  }
+
+  // Stage include/ and lib/ outside resources/ for building ova_ff_block_inspector.exe
+  const rootEntries = await readdir(ffmpegRootDir, { withFileTypes: true });
+  const hasInclude = rootEntries.some((e) => e.isDirectory() && e.name === "include");
+  const hasLib = rootEntries.some((e) => e.isDirectory() && e.name === "lib");
+  if (hasInclude && hasLib) {
+    await rm(FFMPEG_DEV_DEST, { recursive: true, force: true });
+    await mkdir(FFMPEG_DEV_DEST, { recursive: true });
+    await cp(path.join(ffmpegRootDir, "include"), path.join(FFMPEG_DEV_DEST, "include"), { recursive: true });
+    await cp(path.join(ffmpegRootDir, "lib"), path.join(FFMPEG_DEV_DEST, "lib"), { recursive: true });
+    process.stdout.write(`Staged FFmpeg dev headers & import libs -> ${FFMPEG_DEV_DEST}\n`);
+  }
 
   const licenseFile = (await findFileRecursive(extractDir, "LICENSE.txt"))
     || (await findFileRecursive(extractDir, "LICENSE"));

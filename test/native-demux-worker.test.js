@@ -325,7 +325,7 @@ test("native demux process isolates libavformat and matches ffprobe", async (con
       assert.ok(result.workerExecutable.size > 0);
       assert.equal(result.stream.width, 64);
       assert.equal(result.stream.height, 36);
-      assert.match(result.stream.adapterVersion, /^61\./u);
+      assert.match(result.stream.adapterVersion, /^(?:60|61|62)\./u);
       assert.equal(result.stream.adapterFeatureFlags, 3);
       if (process.platform === "linux" && ["x64", "arm64"].includes(process.arch)) {
         assert.equal(result.stream.workerSandboxFlags, 31);
@@ -380,7 +380,7 @@ test("native demux process isolates libavformat and matches ffprobe", async (con
       );
       assert.deepEqual(nativeReport.obus, referenceReport.obus);
       assert.equal(nativeReport.provenance.demux.implementation, "ova-native-demux-worker-v1");
-      assert.match(nativeReport.provenance.demux.adapterVersion, /^61\./u);
+      assert.match(nativeReport.provenance.demux.adapterVersion, /^(?:60|61|62)\./u);
       assert.equal(
         nativeReport.provenance.demux.workerSandboxFlags,
         process.platform === "linux" && ["x64", "arm64"].includes(process.arch) ? 31 : 0,

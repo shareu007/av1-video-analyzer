@@ -3,18 +3,33 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-const MAX_PROBE_OUTPUT_BYTES = 8 * 1024 * 1024;
+const MAX_PROBE_OUTPUT_BYTES = 64 * 1024 * 1024;
 const MAX_PROBE_ERROR_BYTES = 64 * 1024;
-const ISOBMFF_BOX_TYPES = new Set(["ftyp", "moov", "mdat", "free", "wide", "skip", "styp"]);
+const SUPPORTED_VIDEO_CODECS = new Set(["av1", "h264", "hevc", "h265", "vp9"]);
 
-function isIsoBmffBuffer(input) {
-  if (!Buffer.isBuffer(input) || input.length < 12) return false;
-  return ISOBMFF_BOX_TYPES.has(input.toString("ascii", 4, 8));
+function selectPrimaryVideoStream(parsed) {
+  const streams = Array.isArray(parsed?.streams) ? parsed.streams : [];
+  if (streams.length <= 1) return parsed;
+  const isAttachedPic = (stream) => Number(stream?.disposition?.attached_pic) === 1;
+  const chosen = streams.find((s) => !isAttachedPic(s) && SUPPORTED_VIDEO_CODECS.has(String(s.codec_name ?? "").toLowerCase()))
+    ?? streams.find((s) => !isAttachedPic(s))
+    ?? streams[0];
+  if (!chosen || chosen === streams[0]) {
+    const packets = Array.isArray(parsed.packets)
+      ? parsed.packets.filter((p) => p.stream_index === undefined || p.stream_index === streams[0].index)
+      : [];
+    return { ...parsed, streams: [streams[0], ...streams.slice(1)], packets };
+  }
+  const reorderedStreams = [chosen, ...streams.filter((s) => s !== chosen)];
+  const packets = Array.isArray(parsed.packets)
+    ? parsed.packets.filter((p) => p.stream_index === undefined || p.stream_index === chosen.index)
+    : [];
+  return { ...parsed, streams: reorderedStreams, packets };
 }
 
 async function runPacketProbe(
   input,
-  { ffprobePath = "ffprobe", timeoutMs = 5000, signal = null, temporaryDirectory = os.tmpdir() } = {},
+  { ffprobePath = "ffprobe", timeoutMs = 30000, signal = null, temporaryDirectory = os.tmpdir() } = {},
 ) {
   if (!Buffer.isBuffer(input) && (typeof input !== "string" || input.length === 0)) {
     throw new TypeError("packet probe expects a Buffer or file path");
@@ -23,18 +38,19 @@ async function runPacketProbe(
   let tempDir = null;
   let fromBuffer = Buffer.isBuffer(input);
   let inputSpec = fromBuffer ? "pipe:0" : input;
-  if (fromBuffer && isIsoBmffBuffer(input)) {
-    // Non-faststart MP4 containers place moov at EOF, which requires a seekable file.
+  if (fromBuffer) {
+    // Always stage buffer inputs to a seekable temporary file so non-faststart MP4,
+    // MOV, MKV, WebM, MPEG-TS, FLV, and AVI work reliably across Windows and Linux.
     tempDir = await mkdtemp(path.join(temporaryDirectory, "ova-probe-"));
-    inputSpec = path.join(tempDir, "input.mp4");
+    inputSpec = path.join(tempDir, "input.media");
     await writeFile(inputSpec, input);
     fromBuffer = false;
   }
   try {
     return await new Promise((resolve, reject) => {
       const args = [
-        "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=index,codec_name,width,height,time_base:packet=stream_index,pts,dts,duration,pos,size,flags",
+        "-v", "error", "-select_streams", "v",
+        "-show_entries", "stream=index,codec_name,width,height,time_base:stream_disposition=attached_pic:packet=stream_index,pts,dts,duration,pos,size,flags",
         "-of", "json", inputSpec,
       ];
       const child = spawn(ffprobePath, args, {
@@ -85,7 +101,8 @@ async function runPacketProbe(
           return;
         }
         try {
-          finish(null, JSON.parse(Buffer.concat(output, outputSize).toString("utf8")));
+          const parsed = JSON.parse(Buffer.concat(output, outputSize).toString("utf8"));
+          finish(null, selectPrimaryVideoStream(parsed));
         } catch (error) {
           finish(new Error(`invalid ffprobe JSON: ${error.message}`));
         }
