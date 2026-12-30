@@ -11,7 +11,7 @@
  */
 
 import assert from "node:assert/strict";
-import { cp, mkdir, readdir, rm, stat } from "node:fs/promises";
+import { cp, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -239,41 +239,42 @@ async function main() {
     assert.equal(probe.status, 2, `expected usage exit code 2 from ${key}, got ${probe.status}: ${probe.stderr}`);
   }
 
-  const ffmpegBin = (await exists(path.join(FFMPEG_BIN_DIR, `ffmpeg${EXE_EXT}`)))
-    ? path.join(FFMPEG_BIN_DIR, `ffmpeg${EXE_EXT}`)
-    : "ffmpeg";
-  const ffmpegCheck = spawnSync(ffmpegBin, ["-version"], { env: smokeEnv, encoding: "utf8" });
-  if (ffmpegCheck.status === 0) {
-    const smokeDir = path.join(BUILD_ROOT, "smoke");
-    await mkdir(smokeDir, { recursive: true });
-    if (staged.ova_h264_inspector) {
-      const h264Path = path.join(smokeDir, "smoke.h264");
-      run(ffmpegBin, [
-        "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=25:duration=0.2",
-        "-c:v", "libx264", "-profile:v", "high", "-bf", "2", "-f", "h264", h264Path,
-      ], { env: smokeEnv });
-      const h264Out = spawnSync(staged.ova_h264_inspector, [h264Path, "0"], { env: smokeEnv, encoding: "utf8" });
-      assert.equal(h264Out.status, 0, `ova_h264_inspector failed: ${h264Out.stderr}`);
-      const h264Json = JSON.parse(h264Out.stdout);
-      assert.ok(Array.isArray(h264Json.blocks) && h264Json.blocks.length > 0, "expected H.264 blocks");
-      assert.ok(
-        h264Json.blocks.some((b) => b.width < 16 || b.height < 16),
-        "expected sub-16x16 H.264 partitions (8x8/4x4) on testsrc2 High profile IDR",
-      );
-      process.stdout.write(`H.264 smoke OK: ${h264Json.blocks.length} blocks (producer=${h264Json.producer})\n`);
-    }
-    if (staged.ova_vp9_inspector) {
-      const vp9Path = path.join(smokeDir, "smoke.ivf");
-      run(ffmpegBin, [
-        "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=25:duration=0.2",
-        "-c:v", "libvpx-vp9", "-cpu-used", "8", "-f", "ivf", vp9Path,
-      ], { env: smokeEnv });
-      const vp9Out = spawnSync(staged.ova_vp9_inspector, [vp9Path, "0"], { env: smokeEnv, encoding: "utf8" });
-      assert.equal(vp9Out.status, 0, `ova_vp9_inspector failed: ${vp9Out.stderr}`);
-      const vp9Json = JSON.parse(vp9Out.stdout);
-      assert.ok(Array.isArray(vp9Json.blocks) && vp9Json.blocks.length > 0, "expected VP9 blocks");
-      process.stdout.write(`VP9 smoke OK: ${vp9Json.blocks.length} blocks (producer=${vp9Json.producer})\n`);
-    }
+  const smokeDir = path.join(BUILD_ROOT, "smoke");
+  await mkdir(smokeDir, { recursive: true });
+  if (staged.ova_h264_inspector) {
+    const h264Sample = Buffer.from(
+      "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",
+      "base64",
+    );
+    const h264Path = path.join(smokeDir, "smoke.h264");
+    await writeFile(h264Path, h264Sample);
+    const h264Out = spawnSync(staged.ova_h264_inspector, [h264Path, "0"], { env: smokeEnv, encoding: "utf8" });
+    assert.equal(h264Out.status, 0, `ova_h264_inspector failed: ${h264Out.stderr}`);
+    const h264Json = JSON.parse(h264Out.stdout);
+    assert.ok(Array.isArray(h264Json.blocks) && h264Json.blocks.length > 0, "expected H.264 blocks");
+    assert.ok(
+      h264Json.blocks.some((b) => b.width < 16 || b.height < 16),
+      "expected sub-16x16 H.264 partitions (8x8/4x4) on High profile IDR",
+    );
+    process.stdout.write(`H.264 smoke OK: ${h264Json.blocks.length} blocks (producer=${h264Json.producer})\n`);
+  }
+  if (staged.ova_vp9_inspector) {
+    const vp9Sample = Buffer.from(
+      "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",
+      "base64",
+    );
+    const vp9Path = path.join(smokeDir, "smoke.ivf");
+    await writeFile(vp9Path, vp9Sample);
+    const vp9Out0 = spawnSync(staged.ova_vp9_inspector, [vp9Path, "0"], { env: smokeEnv, encoding: "utf8" });
+    assert.equal(vp9Out0.status, 0, `ova_vp9_inspector F0 failed: ${vp9Out0.stderr}`);
+    const vp9Json0 = JSON.parse(vp9Out0.stdout);
+    const vp9Out2 = spawnSync(staged.ova_vp9_inspector, [vp9Path, "2"], { env: smokeEnv, encoding: "utf8" });
+    assert.equal(vp9Out2.status, 0, `ova_vp9_inspector F2 show_existing_frame failed: ${vp9Out2.stderr}`);
+    const vp9Json2 = JSON.parse(vp9Out2.stdout);
+    assert.ok(Array.isArray(vp9Json0.blocks) && vp9Json0.blocks.length > 0, "expected VP9 F0 blocks");
+    assert.equal(vp9Json2.showExistingFrame, true, "expected showExistingFrame=true on VP9 F2");
+    assert.equal(vp9Json2.blocks.length, vp9Json0.blocks.length, "expected VP9 show_existing_frame F2 to match F0 blocks");
+    process.stdout.write(`VP9 smoke OK: F0=${vp9Json0.blocks.length} blocks, F2 show_existing_frame=${vp9Json2.blocks.length} blocks\n`);
   }
 
   process.stdout.write(
