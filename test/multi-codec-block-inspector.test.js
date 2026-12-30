@@ -64,7 +64,8 @@ test("POST /api/block-inspect returns real decoded blocks for H.264, H.265/HEVC,
     const h264Path = path.join(tmp, "sample_h264.mp4");
     const h264Enc = spawnSync("ffmpeg", [
       "-hide_banner", "-loglevel", "error", "-y",
-      "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=15:duration=0.4",
+      "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=15:duration=0.6",
+      "-pix_fmt", "yuv420p",
       "-c:v", "libx264", "-profile:v", "high", "-g", "10", "-bf", "2",
       h264Path,
     ], { encoding: "utf8" });
@@ -75,8 +76,9 @@ test("POST /api/block-inspect returns real decoded blocks for H.264, H.265/HEVC,
         headers: { "content-type": "application/octet-stream" },
         body: buf,
       });
-      assert.equal(res.status, 200);
-      const data = await res.json();
+      const rawText = await res.text();
+      assert.equal(res.status, 200, `Expected 200 from /api/block-inspect, got ${res.status}: ${rawText}`);
+      const data = JSON.parse(rawText);
       assert.equal(data.codec, "h264");
       assert.equal(data.qpMax, 51);
       assert.ok(data.blocks.length > 0);

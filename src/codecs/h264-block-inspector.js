@@ -27,8 +27,8 @@ export function parseFfmpegH264MbDebug(stderrText) {
     if (closeBracket === -1) continue;
     const prefix = rawLine.slice(0, closeBracket);
     if (!prefix.includes("h264")) continue;
-    const payload = rawLine.slice(closeBracket + 2);
-    if (payload.length < 4) continue;
+    const payload = rawLine.slice(closeBracket + 2).replace(/\s+$/u, "");
+    if (payload.length < 3) continue;
 
     const row = [];
     let valid = true;
@@ -37,7 +37,7 @@ export function parseFfmpegH264MbDebug(stderrText) {
       const c1 = payload[pos + 1];
       const c2 = payload[pos + 2];
       const c3 = pos + 3 < payload.length ? payload[pos + 3] : " ";
-      if (!((c0 === " " || (c0 >= "0" && c0 <= "9")) && (c1 >= "0" && c1 <= "9"))) {
+      if (!((c0 === " " || c0 === "-" || (c0 >= "0" && c0 <= "9")) && (c1 >= "0" && c1 <= "9"))) {
         valid = false;
         break;
       }
@@ -45,7 +45,9 @@ export function parseFfmpegH264MbDebug(stderrText) {
         valid = false;
         break;
       }
-      const qp = (c0 === " " ? 0 : (c0.charCodeAt(0) - 48) * 10) + (c1.charCodeAt(0) - 48);
+      const qp = c0 === "-"
+        ? -(c1.charCodeAt(0) - 48)
+        : (c0 === " " ? 0 : (c0.charCodeAt(0) - 48) * 10) + (c1.charCodeAt(0) - 48);
       row.push({ qp, typeCh: c2, partCh: c3 });
     }
     if (!valid || row.length === 0) continue;
@@ -205,7 +207,7 @@ export async function inspectH264FrameViaFfmpegCli(
       filePath = path.join(tempDir, "input.media");
       await writeFile(filePath, inputPathOrBuffer);
     }
-    const maxFrames = frameIndex + 1;
+    const maxFrames = frameIndex + 4;
     const stderr = await new Promise((resolve, reject) => {
       const child = spawn(ffmpegPath, [
         "-hide_banner",
@@ -248,7 +250,7 @@ export async function inspectH264FrameViaFfmpegCli(
       child.on("close", (code) => {
         const text = Buffer.concat(chunks).toString("utf8");
         if (code !== 0 && !text.includes("New frame, type:")) {
-          finish(new Error(`FFmpeg H.264 block inspection failed (exit ${code})`));
+          finish(new Error(`FFmpeg H.264 block inspection failed (exit ${code}): ${text.slice(-300)}`));
           return;
         }
         finish(null, text);
@@ -258,7 +260,7 @@ export async function inspectH264FrameViaFfmpegCli(
     const parsedFrames = parseFfmpegH264MbDebug(stderr);
     const target = parsedFrames[frameIndex] ?? null;
     if (!target) {
-      throw new Error(`H.264 macroblock debug data unavailable for frame ${frameIndex}`);
+      throw new Error(`H.264 macroblock debug data unavailable for frame ${frameIndex} (parsed ${parsedFrames.length} frames)`);
     }
     return buildBlocksFromH264MbDebug(target, { width, height, frameIndex });
   } finally {

@@ -114,6 +114,7 @@ async function main() {
   run("cmake", [
     "-S", de265Src,
     "-B", de265Build,
+    "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
     "-DCMAKE_BUILD_TYPE=Release",
     "-DBUILD_SHARED_LIBS=OFF",
     "-DENABLE_SDL=OFF",
