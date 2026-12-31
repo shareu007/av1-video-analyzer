@@ -1284,6 +1284,7 @@ test("selecting a later lazy frame refreshes Structure Overview with that frame'
   const result = await multiFrameClient(60);
   const { app, context, elements } = result;
   app.state.mediaSessionId = "lazy-session";
+  app.state.report.source.codec = "h264";
   app.state.report.lazyWindow = { enabled: true, loadedFrames: 30, loadedRanges: [[0, 29]] };
   for (const frame of app.state.report.frames) {
     frame.windowLoaded = frame.frameId < 30;
@@ -1299,6 +1300,16 @@ test("selecting a later lazy frame refreshes Structure Overview with that frame'
       ...frame,
       frameId: index,
       obuIds: [index],
+      headerSummary: {
+        showFrame: true,
+        frameTypeName: index === 0 ? "IDR" : "P",
+        referenceListNames: index > 0 ? ["L0[0]"] : [],
+        referenceSlotIndices: index > 0 ? [0] : [],
+        referenceFrameIds: index > 0 ? [index - 1] : [],
+        dpbSlotCount: 1,
+        dpbBefore: index > 0 ? [{ frameId: index - 1, poc: index - 1 }] : [null],
+        dpbAfter: [{ frameId: index, poc: index }],
+      },
       sampleRange: { start: index * 20, length: 10 },
       payloadRange: { start: index * 20, length: 10 },
     }));
@@ -1323,11 +1334,15 @@ test("selecting a later lazy frame refreshes Structure Overview with that frame'
   assert.doesNotMatch(elements.get("structure-tree").innerHTML, /Frame 0 ·/);
   assert.equal(app.state.selection.kind, "obu");
   assert.equal(app.state.report.obus.find((obu) => obu.obuId === app.state.selection.id).frameId, 45);
+  const referenceState = vm.runInContext("pictureStateIndex().frames.get(45)", context);
+  assert.equal(referenceState.bindings[0].frameId, 44);
+  assert.equal(referenceState.bindings[0].picture.frameId, 44);
+  assert.equal(referenceState.before[0].frameId, 44);
 });
 
 
 test("Structure overview chart includes frames beyond the initial statistics window", async () => {
-  const { app, context, elements } = await multiFrameClient(60);
+  const { app, context, elements } = await multiFrameClient(120);
   app.state.report.frameStatistics.points = app.state.report.frameStatistics.points.filter((point) => point.frameId < 30);
   app.state.selectedFrameId = 45;
   app.state.view = "overview";
@@ -1336,4 +1351,6 @@ test("Structure overview chart includes frames beyond the initial statistics win
   assert.match(chart, /data-overview-frame="45"/);
   assert.match(chart, /data-overview-frame="59"/);
   assert.match(chart, /data-overview-frame="0"/);
+  assert.match(chart, /class="chart-scroll"/);
+  assert.match(chart, /<span><\/span><\/button>/);
 });

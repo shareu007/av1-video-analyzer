@@ -1156,6 +1156,19 @@ function mediaFetchBody() {
   return state.mediaSessionId ? "" : state.bytes;
 }
 
+function remapWindowHeaderSummary(summary, startFrame) {
+  if (!summary) return summary;
+  const remapId = (frameId) => Number.isInteger(frameId) ? frameId + startFrame : frameId;
+  const remapDpb = (entries) => entries?.map((entry) => entry ? { ...entry, frameId: remapId(entry.frameId) } : entry);
+  return {
+    ...summary,
+    referenceFrameIds: summary.referenceFrameIds?.map(remapId),
+    dpbBefore: remapDpb(summary.dpbBefore),
+    dpbAfter: remapDpb(summary.dpbAfter),
+    refFrameBindings: summary.refFrameBindings?.map((binding) => ({ ...binding, frameId: remapId(binding.frameId) })),
+  };
+}
+
 function mergeSessionWindowPayload(payload) {
   const report = state.report;
   if (!report || !payload || !Array.isArray(payload.frames)) return;
@@ -1221,12 +1234,13 @@ function mergeSessionWindowPayload(payload) {
         obuId: globalObuId,
         frameId: globalFrameId,
         windowId,
+        frameHeaderSummary: remapWindowHeaderSummary(localObu.frameHeaderSummary, startFrame),
         syntaxNodeIds: newNodeIds,
       });
     }
 
     targetFrame.obuIds = newObuIds;
-    targetFrame.headerSummary = localFrame.headerSummary ?? targetFrame.headerSummary;
+    targetFrame.headerSummary = remapWindowHeaderSummary(localFrame.headerSummary, startFrame) ?? targetFrame.headerSummary;
     targetFrame.keyframe = Boolean(localFrame.keyframe);
     targetFrame.complete = localFrame.complete ?? true;
     targetFrame.sourceRange ??= targetFrame.sampleRange ?? null;
@@ -2577,6 +2591,7 @@ function renderOverview(obu) {
   const chartMaximum = chartPoints.reduce(
     (maximum, point) => Math.max(maximum, chartValue(point)), 0,
   ) || 1;
+  const chartLabelStride = Math.max(1, Math.ceil(chartPoints.length / 60));
   const chartLabel = state.frameChartMetric === "bitrate" ? "Frame bitrate"
     : state.frameChartMetric === "duration" ? "Frame duration" : "Frame size";
   const chartSummary = state.frameChartMetric === "bitrate"
@@ -2589,7 +2604,7 @@ function renderOverview(obu) {
     if (state.frameChartMetric === "duration") return formatDuration(value);
     return formatBytes(Math.round(value));
   };
-  const frameChart = chartPoints.length ? `<section class="analysis-card frame-chart"><header><h3>${chartLabel}</h3><div class="chart-controls"><span>${chartSummary}${statistics?.pointsDownsampled ? " · sampled" : ""}</span><label>Metric <select data-frame-chart-metric><option value="size" ${state.frameChartMetric === "size" ? "selected" : ""}>Size</option><option value="bitrate" ${state.frameChartMetric === "bitrate" ? "selected" : ""}>Bitrate</option><option value="duration" ${state.frameChartMetric === "duration" ? "selected" : ""}>Duration</option></select></label></div></header><div class="chart-plot"><div class="chart-y-axis" aria-hidden="true"><span>${escapeHtml(formatChartAxis(chartMaximum))}</span><span>${escapeHtml(formatChartAxis(chartMaximum / 2))}</span><span>0</span></div><div class="chart-bars">${chartPoints.map((point) => {
+  const frameChart = chartPoints.length ? `<section class="analysis-card frame-chart"><header><h3>${chartLabel}</h3><div class="chart-controls"><span>${chartSummary}${statistics?.pointsDownsampled ? " · sampled" : ""}</span><label>Metric <select data-frame-chart-metric><option value="size" ${state.frameChartMetric === "size" ? "selected" : ""}>Size</option><option value="bitrate" ${state.frameChartMetric === "bitrate" ? "selected" : ""}>Bitrate</option><option value="duration" ${state.frameChartMetric === "duration" ? "selected" : ""}>Duration</option></select></label></div></header><div class="chart-plot"><div class="chart-y-axis" aria-hidden="true"><span>${escapeHtml(formatChartAxis(chartMaximum))}</span><span>${escapeHtml(formatChartAxis(chartMaximum / 2))}</span><span>0</span></div><div class="chart-scroll"><div class="chart-bars">${chartPoints.map((point, pointIndex) => {
     const ratio = chartValue(point) / chartMaximum;
     const clampedRatio = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
     const height = Math.max(2, clampedRatio * 100);
@@ -2599,8 +2614,8 @@ function renderOverview(obu) {
       : state.frameChartMetric === "duration"
         ? formatDuration(point.durationSeconds)
         : formatBytes(point.sizeBytes);
-    return `<button type="button" data-overview-frame="${point.frameId}" class="chart-bar ${point.keyframe ? "keyframe" : ""} ${point.frameId === state.selectedFrameId ? "active" : ""}" data-css-bar-px="${barPx}px" data-css-height="${height.toFixed(1)}%" title="${escapeHtml(`Packet F${point.frameId} · ${point.frameType ?? "UNKNOWN"} · ${valueLabel} · GOP ${point.gopIndex ?? "—"}`)}"><span class="chart-bar-track"><i></i></span><span>${point.frameId}</span></button>`;
-  }).join("")}</div></div></section>` : "";
+    return `<button type="button" data-overview-frame="${point.frameId}" class="chart-bar ${point.keyframe ? "keyframe" : ""} ${point.frameId === state.selectedFrameId ? "active" : ""}" data-css-bar-px="${barPx}px" data-css-height="${height.toFixed(1)}%" title="${escapeHtml(`Packet F${point.frameId} · ${point.frameType ?? "UNKNOWN"} · ${valueLabel} · GOP ${point.gopIndex ?? "—"}`)}"><span class="chart-bar-track"><i></i></span><span>${pointIndex % chartLabelStride === 0 || pointIndex === chartPoints.length - 1 || point.frameId === state.selectedFrameId ? point.frameId : ""}</span></button>`;
+  }).join("")}</div></div></div></section>` : "";
   const demux = state.report.provenance?.demux;
   const demuxImplementation = typeof demux === "string"
     ? demux
@@ -3268,6 +3283,15 @@ function renderViewport(obu, node) {
           : `<div class="panel-empty"><p>Select OBU to inspect bytes</p></div>`
       : renderOverview(obu);
     applyDataStyles(elements.viewportContent);
+    const chartScroll = elements.viewportContent.querySelector(".chart-scroll");
+    const activeChartBar = elements.viewportContent.querySelector(".chart-bar.active");
+    if (chartScroll && activeChartBar && chartScroll.clientWidth > 0) {
+      const left = activeChartBar.offsetLeft;
+      const right = left + activeChartBar.offsetWidth;
+      if (left < chartScroll.scrollLeft || right > chartScroll.scrollLeft + chartScroll.clientWidth) {
+        chartScroll.scrollLeft = Math.max(0, left - chartScroll.clientWidth / 2 + activeChartBar.offsetWidth / 2);
+      }
+    }
   }
   const tabs = [
     [elements.hexTab, "hex"],
