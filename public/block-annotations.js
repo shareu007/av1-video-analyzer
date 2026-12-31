@@ -17,7 +17,7 @@ const INTRA_SYMBOLS = { Vertical: "↕", Horizontal: "↔", D45: "╱", D135: "�
 export function blockAnnotationContent(block, layer, options = {}) {
   if (layer === "mode") {
     const intra = block.intraMode != null || block.mode === "intra";
-    if (!intra && block.interMode == null && block.mode !== "inter") return { tone: "unknown", compact: "?", lines: ["Prediction ?", block.skip ? "Transform skipped" : "Not available"], detail: ["Prediction mode unavailable", ...(block.skip ? ["Transform skipped"] : [])] };
+    if (!intra && block.interMode == null && block.mode !== "inter") return { tone: "unknown", compact: "", suppressLabel: true, lines: ["Prediction ?", block.skip ? "Transform skipped" : "Not available"], detail: ["Prediction mode unavailable", ...(block.skip ? ["Transform skipped"] : [])] };
     const name = intra ? intraPredictionName(block.intraMode) : block.interMode ?? "Inter";
     const short = { Vertical: "V", Horizontal: "H", "Smooth V": "SM-V", "Smooth H": "SM-H", Smooth: "SM", Paeth: "PTH", Unavailable: "?" }[name] ?? name;
     const bindings = (block.refs ?? []).map((id, index) => {
@@ -25,7 +25,7 @@ export function blockAnnotationContent(block, layer, options = {}) {
       return { ...binding, reference: reference(block, index, options.referenceState?.codec) };
     });
     const sourceNames = [...new Set(bindings.map((binding) => binding.picture
-      ? pictureLabel(binding.picture, { compact: true }) : binding.reference))];
+      ? pictureLabel(binding.picture, { compact: true }) : binding.reference.replace("[?]", "")))];
     const source = sourceNames.join(" + ");
     const routes = bindings.map((binding) => `${binding.reference} → cache slot ${binding.slot ?? "?"} → ${pictureLabel(binding.picture, { frameId: binding.frameId })}`);
     const samePacket = bindings.some((binding) => samePacketReference(binding.picture, options.referenceState));
@@ -81,8 +81,10 @@ export function blockAnnotationContent(block, layer, options = {}) {
       : entry.mv.magnitude === 0 ? `${prefix(entry)} • 0 px`
         : `${prefix(entry)} (${signed(entry.mv.x)}, ${signed(entry.mv.y)}) px`);
     const fallback = block.mode === "intra" || block.intraMode != null ? "INTRA · no temporal MV" : vectors.length ? "Below MV threshold" : component === "secondary" ? "No MV2" : "No MV data";
+    const suppressLabel = options.showMotionVectors !== false && shown.length === 0;
     return {
-      tone: "motion", compact: options.showMotionVectors === false ? "OFF" : shown.length ? shown.every(({ mv }) => mv?.magnitude === 0) ? "0px" : shown.map(({ index, mv }) => `${reference(block, index, options.referenceState?.codec)}${mv ? "" : "?"}`).join("/") : "—",
+      tone: "motion", compact: suppressLabel ? "" : options.showMotionVectors === false ? "OFF" : shown.every(({ mv }) => mv?.magnitude === 0) ? "0px" : shown.map(({ index, mv }) => `${reference(block, index, options.referenceState?.codec)}${mv ? "" : "?"}`).join("/"),
+      suppressLabel,
       lines: options.showMotionVectors === false ? ["Vectors hidden"] : lines.length ? lines : [fallback],
       detail: [...(detail.length ? detail : [fallback]), "Δx: right + / left − · Δy: down + / up −", ...(options.showMotionVectors === false ? ["Vector display is switched off"] : vectors.length !== shown.length ? [`Vectors below ${minimum} px are hidden`] : [])],
     };
@@ -103,7 +105,7 @@ export function layoutBlockAnnotations(blocks, { layer, width, height, bounds, v
     if (bw < 12 || bh < 12) continue;
     if (block.x * sx + offsetX + bw < 0 || block.y * sy + offsetY + bh < 0 || block.x * sx + offsetX > viewport.width || block.y * sy + offsetY > viewport.height) continue;
     const content = blockAnnotationContent(block, layer, options);
-    if (!content) continue;
+    if (!content || content.suppressLabel) continue;
     const roomy = bw >= 130 && bh >= 50;
     const residual = layer === "coefficients";
     const variants = [...(roomy || residual ? [{ lines: content.lines, fontSize: 11, padding: 12 }] : []),

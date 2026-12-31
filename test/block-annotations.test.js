@@ -40,6 +40,17 @@ test("mode annotation keeps same-packet source INTER and labels the referenced p
   const unresolved = blockAnnotationContent({ mode: "inter", refs: [1] }, "mode");
   assert.match(unresolved.detail.join(" "), /Unresolved picture/);
   assert.doesNotMatch(unresolved.lines[0], /F\d/);
+  const unknown = blockAnnotationContent({ mode: "unknown", refs: [] }, "mode");
+  assert.equal(unknown.suppressLabel, true);
+  assert.deepEqual(layoutBlockAnnotations([{ blockId: 9, x: 0, y: 0, width: 64, height: 64, mode: "unknown", refs: [] }], {
+    layer: "mode", width: 64, height: 64, bounds: { width: 64, height: 64 },
+  }), []);
+  const listOnly = blockAnnotationContent({ mode: "inter", refs: [0], interMode: "L0" }, "mode", {
+    referenceState: { codec: "h264", bindings: [] },
+  });
+  assert.equal(listOnly.lines[0], "INTER ← L0");
+  assert.doesNotMatch(listOnly.lines.join(" "), /\?/);
+  assert.match(listOnly.detail.join(" "), /L0\[\?\]/);
 });
 
 test("coefficient annotations preserve missing, zero, positive density and bounded bar", () => {
@@ -103,6 +114,9 @@ test("motion handles zero, unknown precision, filtering and switched-off wording
   assert.equal(predictionReferenceLabel(2, "av1"), "R1");
   assert.equal(predictionReferenceLabel(0, "h264"), "L0[?]");
   assert.equal(predictionReferenceLabel(1, "hevc"), "L1[?]");
+  const skip = { blockId: 9, x: 0, y: 0, width: 64, height: 64, mode: "skip", refs: [0], mv: [] };
+  assert.equal(blockAnnotationContent(skip, "motion").suppressLabel, true);
+  assert.deepEqual(layoutBlockAnnotations([skip], { layer: "motion", width: 64, height: 64, bounds: { width: 64, height: 64 } }), []);
 });
 
 test("layout keeps labels inside blocks, omits tiny blocks, and zoom reveals detail", () => {
