@@ -17,6 +17,7 @@ import {
   scanAnnexBNalus,
   scanLengthPrefixedNalus,
 } from "./bit-utils.js";
+import { resolveHevcReferencePictures } from "./reference-pictures.js";
 
 const DEFAULT_MAX_OBUS = 250_000;
 const DEFAULT_MAX_SYNTAX_NODES = 500_000;
@@ -959,11 +960,12 @@ function parseSpsRbsp(rbsp, builder) {
   const longTermRefPicsPresentFlag = readU(reader, 1, builder, "sps.long_term_ref_pics_present_flag");
   let numLongTermRefPicsSps = 0;
   const usedByCurrPicLtSpsFlag = [];
+  const ltRefPicPocLsbSps = [];
   if (longTermRefPicsPresentFlag) {
     numLongTermRefPicsSps = readUe(reader, builder, "sps.num_long_term_ref_pics_sps");
     const pocBits = log2MaxPicOrderCntLsbMinus4 + 4;
     for (let i = 0; i < numLongTermRefPicsSps; i += 1) {
-      reader.readBits(pocBits); // lt_ref_pic_poc_lsb_sps[i]
+      ltRefPicPocLsbSps.push(reader.readBits(pocBits));
       usedByCurrPicLtSpsFlag.push(reader.readBit());
     }
   }
@@ -1015,6 +1017,7 @@ function parseSpsRbsp(rbsp, builder) {
     longTermRefPicsPresentFlag,
     numLongTermRefPicsSps,
     usedByCurrPicLtSpsFlag,
+    ltRefPicPocLsbSps,
     spsTemporalMvpEnabledFlag,
     strongIntraSmoothingEnabledFlag,
     vuiParametersPresentFlag,
@@ -1473,7 +1476,7 @@ function skipPredWeightTable(reader, chromaArrayType, sliceType, numRefIdxL0Acti
 /**
  * Parses HEVC Slice Segment Header RBSP (ITU-T H.265 Section 7.3.6.1).
  */
-function parseSliceSegmentHeader(rbsp, nalUnitType, builder, ppsMap, spsMap) {
+function parseSliceSegmentHeader(rbsp, nalUnitType, builder, ppsMap, spsMap, temporalId = 0) {
   const reader = new ExpGolombBitReader(rbsp);
   const firstSliceSegmentInPicFlag = readU(reader, 1, builder, "slice_header.first_slice_segment_in_pic_flag");
   let noOutputOfPriorPicsFlag = null;
@@ -1519,6 +1522,10 @@ function parseSliceSegmentHeader(rbsp, nalUnitType, builder, ppsMap, spsMap) {
   let sliceQp = pps.initQp;
   let sliceDeblockingFilterDisabledFlag = pps.ppsDeblockingFilterDisabledFlag;
   let numEntryPointOffsets = 0;
+  let activeRps = null;
+  const longTermReferences = [];
+  const refPicListModificationL0 = [];
+  const refPicListModificationL1 = [];
 
   if (!dependentSliceSegmentFlag) {
     for (let i = 0; i < pps.numExtraSliceHeaderBits; i += 1) {
@@ -1539,7 +1546,6 @@ function parseSliceSegmentHeader(rbsp, nalUnitType, builder, ppsMap, spsMap) {
       readU(reader, 2, builder, "slice_header.colour_plane_id");
     }
 
-    let activeRps = null;
     let numLongTermUsed = 0;
     if (!isIdrNalu(nalUnitType)) {
       const pocBits = sps.log2MaxPicOrderCntLsbMinus4 + 4;
@@ -1562,20 +1568,23 @@ function parseSliceSegmentHeader(rbsp, nalUnitType, builder, ppsMap, spsMap) {
         }
         const numLongTermPics = readUe(reader, builder, "slice_header.num_long_term_pics");
         for (let i = 0; i < numLongTermSps + numLongTermPics; i += 1) {
+          let pocLsbLt;
+          let usedByCurrent;
           if (i < numLongTermSps) {
             let ltIdx = 0;
             if (sps.numLongTermRefPicsSps > 1) {
               ltIdx = reader.readBits(ceilLog2(sps.numLongTermRefPicsSps));
             }
-            if (sps.usedByCurrPicLtSpsFlag[ltIdx]) numLongTermUsed += 1;
+            pocLsbLt = sps.ltRefPicPocLsbSps[ltIdx] ?? 0;
+            usedByCurrent = Boolean(sps.usedByCurrPicLtSpsFlag[ltIdx]);
           } else {
-            reader.readBits(pocBits); // poc_lsb_lt[i]
-            if (reader.readBit()) numLongTermUsed += 1; // used_by_curr_pic_lt_flag[i]
+            pocLsbLt = reader.readBits(pocBits);
+            usedByCurrent = Boolean(reader.readBit());
           }
+          if (usedByCurrent) numLongTermUsed += 1;
           const deltaPocMsbPresent = reader.readBit();
-          if (deltaPocMsbPresent) {
-            reader.readUe(); // delta_poc_msb_cycle_lt[i]
-          }
+          const deltaPocMsbCycleLt = deltaPocMsbPresent ? reader.readUe() : 0;
+          longTermReferences.push({ pocLsb: pocLsbLt, usedByCurrent, deltaPocMsbCycleLt });
         }
       }
 
@@ -1606,14 +1615,14 @@ function parseSliceSegmentHeader(rbsp, nalUnitType, builder, ppsMap, spsMap) {
         const modL0 = reader.readBit();
         if (modL0) {
           for (let i = 0; i <= numRefIdxL0ActiveMinus1; i += 1) {
-            reader.readBits(listBits);
+            refPicListModificationL0.push(reader.readBits(listBits));
           }
         }
         if (sliceType === 0) {
           const modL1 = reader.readBit();
           if (modL1) {
             for (let i = 0; i <= numRefIdxL1ActiveMinus1; i += 1) {
-              reader.readBits(listBits);
+              refPicListModificationL1.push(reader.readBits(listBits));
             }
           }
         }
@@ -1716,6 +1725,14 @@ function parseSliceSegmentHeader(rbsp, nalUnitType, builder, ppsMap, spsMap) {
     sliceSaoChromaFlag,
     numRefIdxL0ActiveMinus1,
     numRefIdxL1ActiveMinus1,
+    numRefIdxL0Active: numRefIdxL0ActiveMinus1 + 1,
+    numRefIdxL1Active: sliceType === 0 ? numRefIdxL1ActiveMinus1 + 1 : 0,
+    shortTermRefPicSet: activeRps,
+    longTermReferences,
+    refPicListModificationL0,
+    refPicListModificationL1,
+    temporalId,
+    nalUnitType,
     sliceQpDelta,
     sliceQp,
     sliceDeblockingFilterDisabledFlag,
@@ -1752,6 +1769,19 @@ function buildFrameHeaderSummary(primarySlice, slices, sps, pps) {
     spsId: primarySlice?.spsId ?? sps?.spsId ?? null,
     ppsId: primarySlice?.ppsId ?? pps?.ppsId ?? null,
     pocLsb: primarySlice?.pocLsb ?? null,
+    sliceType: primarySlice?.sliceType ?? null,
+    numRefIdxL0Active: primarySlice?.numRefIdxL0Active ?? 0,
+    numRefIdxL1Active: primarySlice?.numRefIdxL1Active ?? 0,
+    shortTermRefPicSet: primarySlice?.shortTermRefPicSet ?? null,
+    longTermReferences: primarySlice?.longTermReferences ?? [],
+    refPicListModificationL0: primarySlice?.refPicListModificationL0 ?? [],
+    refPicListModificationL1: primarySlice?.refPicListModificationL1 ?? [],
+    temporalId: primarySlice?.temporalId ?? 0,
+    nalUnitType: primarySlice?.nalUnitType ?? null,
+    log2MaxPicOrderCntLsbMinus4: sps?.log2MaxPicOrderCntLsbMinus4 ?? 4,
+    maxDpbSlots: sps?.subLayerOrdering?.length
+      ? Math.max(...sps.subLayerOrdering.map((entry) => (entry.maxDecPicBufferingMinus1 ?? 0) + 1))
+      : 16,
     bitDepth: sps?.bitDepth ?? null,
     chromaFormat: sps?.chromaFormat ?? null,
   };
@@ -1941,7 +1971,7 @@ function parseHevcNalu(buffer, naluSpec, frameId, ctx) {
       obu.syntaxStatus = "complete";
       obu.parsedPayloadBitLength = parsed.parsedBitLength;
     } else if (isCodedSliceNalu(typeCode)) {
-      parsed = parseSliceSegmentHeader(rbsp, typeCode, rbspBuilder, ctx.ppsMap, ctx.spsMap);
+      parsed = parseSliceSegmentHeader(rbsp, typeCode, rbspBuilder, ctx.ppsMap, ctx.spsMap, hdr.temporalId);
       if (parsed.missingParamSet) {
         obu.syntaxStatus = "partial";
         ctx.diagnostics.push(diagnostic(
@@ -2125,7 +2155,7 @@ export function analyzeHevcAnnexB(
       frameId,
       decodeIndex: frameId,
       timestamp: String(frameId),
-      pts: String(frameId),
+      pts: null,
       dts: String(frameId),
       duration: "1",
       sampleRange: byteRange(auStart, auLength),
@@ -2139,6 +2169,8 @@ export function analyzeHevcAnnexB(
 
     if (ctx.obuLimitReached) break;
   }
+
+  resolveHevcReferencePictures(frames);
 
   const activeSps = ctx.lastSps;
   const activeVps = ctx.lastVps;
@@ -2288,15 +2320,14 @@ export function analyzeHevcContainerPackets(
 
   // Extract out-of-band hvcC / CodecPrivate parameter sets with exact raw file byte ranges.
   let decoderConfig = null;
+  const decoderConfigs = [];
   if (format === InputFormat.ISOBMFF) {
     const hvccBoxes = findIsoBmffBoxes(buffer, "hvcC");
     for (const box of hvccBoxes) {
       const parsedCfg = parseHevcDecoderConfig(buffer, box.payloadStart, box.payloadLength);
-      if (parsedCfg) {
-        decoderConfig = parsedCfg;
-        break;
-      }
+      if (parsedCfg) decoderConfigs.push(parsedCfg);
     }
+    decoderConfig = decoderConfigs[0] ?? null;
   } else if (format === InputFormat.MATROSKA) {
     const candidates = findMatroskaCodecPrivate(buffer);
     for (const candidate of candidates) {
@@ -2324,6 +2355,7 @@ export function analyzeHevcContainerPackets(
   }
 
   const lengthSize = decoderConfig?.lengthSize ?? 4;
+  let nextDecoderConfigIndex = 1;
   let packets = (probe?.packets ?? []).filter(
     ({ stream_index: idx }) => idx === undefined || stream === null || idx === stream.index,
   );
@@ -2342,6 +2374,14 @@ export function analyzeHevcContainerPackets(
       break;
     }
     const frameId = frames.length;
+    const hasNewExtradata = (packet.side_data_list ?? []).some((item) => item.side_data_type === "New Extradata");
+    if (hasNewExtradata && nextDecoderConfigIndex < decoderConfigs.length) {
+      const updatedConfig = decoderConfigs[nextDecoderConfigIndex++];
+      for (const cfgNalu of updatedConfig.nalus) {
+        parseHevcNalu(buffer, cfgNalu, frameId, ctx);
+        if (ctx.obuLimitReached) break;
+      }
+    }
     const start = Number(packet.pos);
     const declaredSize = Number(packet.size);
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(declaredSize) || declaredSize < 0) {
@@ -2397,7 +2437,7 @@ export function analyzeHevcContainerPackets(
       obuIds.push(obu.obuId);
       if (!obu.complete) complete = false;
 
-      if (isCodedSliceNalu(obu.type.code) && parsed) {
+      if (isCodedSliceNalu(obu.type.code) && parsed && (obu.header?.nuhLayerId ?? 0) === 0) {
         slices.push({
           sliceIndex: slices.length,
           sliceType: parsed.sliceTypeName ?? "UNKNOWN",
@@ -2453,6 +2493,8 @@ export function analyzeHevcContainerPackets(
 
     if (ctx.obuLimitReached) break;
   }
+
+  resolveHevcReferencePictures(frames);
 
   const activeSps = ctx.lastSps;
   const activeVps = ctx.lastVps;

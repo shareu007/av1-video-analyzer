@@ -302,3 +302,10 @@ test("IVF indexing stops at the configured frame-record budget", () => {
   assert.equal(report.summary.complete, false);
   assert.ok(report.diagnostics.some(({ code }) => code === "FRAME_RECORD_LIMIT_REACHED"));
 });
+
+test("elementary extraction budget must be a positive safe integer", async () => {
+  await assert.rejects(
+    analyzeMediaBuffer(Buffer.alloc(0), { maxExtractBytes: 0 }),
+    /maxExtractBytes must be a positive safe integer/,
+  );
+});

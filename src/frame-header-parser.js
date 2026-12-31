@@ -366,6 +366,11 @@ export function parseFrameHeaderPrefix(
             referenceFrameIds: [referenced?.frameId ?? null],
             frameWidth: referenced?.frameWidth ?? null,
             frameHeight: referenced?.frameHeight ?? null,
+            codedWidth: referenced?.frameWidth ?? null,
+            codedHeight: referenced?.frameHeight ?? null,
+            upscaledWidth: referenced?.upscaledWidth ?? referenced?.frameWidth ?? null,
+            upscaledHeight: referenced?.upscaledHeight ?? referenced?.frameHeight ?? null,
+            superresDenom: referenced?.superresDenom ?? 8,
             renderWidth: referenced?.renderWidth ?? null,
             renderHeight: referenced?.renderHeight ?? null,
             orderHint: referenced?.orderHint ?? null,
@@ -418,10 +423,8 @@ export function parseFrameHeaderPrefix(
         ? coded("frame_header.force_integer_mv", 1, "allow_screen_content_tools == 1")
         : inferred("frame_header.force_integer_mv", sequenceContext.seqForceIntegerMv, "fixed by sequence header");
     }
-    if (frameIsIntra) {
-      forceIntegerMv = 1;
-      inferred("frame_header.effective_force_integer_mv", 1, "FrameIsIntra == 1");
-    }
+    const effectiveForceIntegerMv = frameIsIntra ? 1 : forceIntegerMv;
+    if (frameIsIntra) inferred("frame_header.effective_force_integer_mv", 1, "FrameIsIntra == 1");
 
     let currentFrameId = null;
     if (sequenceContext.frameIdNumbersPresentFlag) {
@@ -586,18 +589,26 @@ export function parseFrameHeaderPrefix(
       inferred("frame_header.frame_height", frameHeight, "frame_size_override_flag == 0");
     }
 
+    let superresDenom = 8;
+    let codedDenom = null;
     if (sequenceContext.enableSuperres) {
       const useSuperres = coded("frame_header.use_superres", 1, "enable_superres == 1");
-      if (useSuperres) coded("frame_header.coded_denom", 3, "use_superres == 1");
+      if (useSuperres) {
+        codedDenom = coded("frame_header.coded_denom", 3, "use_superres == 1");
+        superresDenom = codedDenom + 9;
+      }
     }
+    const upscaledWidth = frameWidth;
+    const upscaledHeight = frameHeight;
+    if (superresDenom > 8) frameWidth = Math.floor((upscaledWidth * 8 + Math.floor(superresDenom / 2)) / superresDenom);
     if (foundReference === null) {
       const renderDifferent = coded("frame_header.render_and_frame_size_different", 1);
       if (renderDifferent) {
         renderWidth = coded("frame_header.render_width_minus_1", 16, "render_and_frame_size_different == 1") + 1;
         renderHeight = coded("frame_header.render_height_minus_1", 16, "render_and_frame_size_different == 1") + 1;
       } else {
-        renderWidth = frameWidth;
-        renderHeight = frameHeight;
+        renderWidth = upscaledWidth;
+        renderHeight = upscaledHeight;
         inferred("frame_header.render_width", renderWidth, "render_and_frame_size_different == 0");
         inferred("frame_header.render_height", renderHeight, "render_and_frame_size_different == 0");
       }
@@ -1139,12 +1150,19 @@ export function parseFrameHeaderPrefix(
         showableFrame,
         errorResilientMode,
         forceIntegerMv,
+        effectiveForceIntegerMv,
         refreshFrameFlags,
         referenceSlotIndices,
         referenceFrameIds,
         invalidatedReferenceSlots,
         frameWidth,
         frameHeight,
+        codedWidth: frameWidth,
+        codedHeight: frameHeight,
+        upscaledWidth,
+        upscaledHeight,
+        superresDenom,
+        codedDenom,
         currentFrameId,
         orderHint,
         renderWidth,

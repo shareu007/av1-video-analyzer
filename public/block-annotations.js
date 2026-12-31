@@ -2,7 +2,14 @@ import { coefficientActivity, intraPredictionName, motionVectorToPixels } from "
 import { pictureLabel, samePacketReference } from "./reference-state.js";
 
 const signed = (value) => `${value > 0 ? "+" : ""}${Number(value.toFixed(3))}`;
-const reference = (block, index) => Number.isInteger(block.refs?.[index]) ? `R${block.refs[index]}` : "R?";
+
+export function predictionReferenceLabel(reference, codec = "av1") {
+  if (!Number.isInteger(reference)) return codec === "h264" || codec === "hevc" ? "L?" : "R?";
+  if (codec === "h264" || codec === "hevc") return reference === 0 ? "L0[?]" : reference === 1 ? "L1[?]" : `L${reference}[?]`;
+  return `R${Math.max(0, reference - 1)}`;
+}
+
+const reference = (block, index, codec) => predictionReferenceLabel(block.refs?.[index], codec);
 
 // These are base-direction symbols, not angle-delta-adjusted prediction rays.
 const INTRA_SYMBOLS = { Vertical: "↕", Horizontal: "↔", D45: "╱", D135: "╲", D113: "╲", D157: "╲", D203: "╱", D67: "╱" };
@@ -15,10 +22,10 @@ export function blockAnnotationContent(block, layer, options = {}) {
     const short = { Vertical: "V", Horizontal: "H", "Smooth V": "SM-V", "Smooth H": "SM-H", Smooth: "SM", Paeth: "PTH", Unavailable: "?" }[name] ?? name;
     const bindings = (block.refs ?? []).map((id, index) => {
       const binding = options.referenceState?.bindings.find((entry) => entry.reference === id);
-      return { ...binding, reference: reference(block, index) };
+      return { ...binding, reference: reference(block, index, options.referenceState?.codec) };
     });
     const sourceNames = [...new Set(bindings.map((binding) => binding.picture
-      ? pictureLabel(binding.picture, { compact: true }) : `${binding.reference}?`))];
+      ? pictureLabel(binding.picture, { compact: true }) : binding.reference))];
     const source = sourceNames.join(" + ");
     const routes = bindings.map((binding) => `${binding.reference} → cache slot ${binding.slot ?? "?"} → ${pictureLabel(binding.picture, { frameId: binding.frameId })}`);
     const samePacket = bindings.some((binding) => samePacketReference(binding.picture, options.referenceState));
@@ -63,7 +70,7 @@ export function blockAnnotationContent(block, layer, options = {}) {
       const mv = motionVectorToPixels(raw);
       return [{ raw, mv, index }];
     });
-    const prefix = ({ index }) => `MV${index + 1} ${reference(block, index)}`;
+    const prefix = ({ index }) => `MV${index + 1} ${reference(block, index, options.referenceState?.codec)}`;
     const detail = vectors.map((entry) => {
       const { mv, raw } = entry;
       return mv ? `${prefix(entry)}: Δx ${signed(mv.x)}, Δy ${signed(mv.y)} px · |MV| ${Number(mv.magnitude.toFixed(3))} px`
@@ -75,7 +82,7 @@ export function blockAnnotationContent(block, layer, options = {}) {
         : `${prefix(entry)} (${signed(entry.mv.x)}, ${signed(entry.mv.y)}) px`);
     const fallback = block.mode === "intra" || block.intraMode != null ? "INTRA · no temporal MV" : vectors.length ? "Below MV threshold" : component === "secondary" ? "No MV2" : "No MV data";
     return {
-      tone: "motion", compact: options.showMotionVectors === false ? "OFF" : shown.length ? shown.every(({ mv }) => mv?.magnitude === 0) ? "0px" : shown.map(({ index, mv }) => `${reference(block, index)}${mv ? "" : "?"}`).join("/") : "—",
+      tone: "motion", compact: options.showMotionVectors === false ? "OFF" : shown.length ? shown.every(({ mv }) => mv?.magnitude === 0) ? "0px" : shown.map(({ index, mv }) => `${reference(block, index, options.referenceState?.codec)}${mv ? "" : "?"}`).join("/") : "—",
       lines: options.showMotionVectors === false ? ["Vectors hidden"] : lines.length ? lines : [fallback],
       detail: [...(detail.length ? detail : [fallback]), "Δx: right + / left − · Δy: down + / up −", ...(options.showMotionVectors === false ? ["Vector display is switched off"] : vectors.length !== shown.length ? [`Vectors below ${minimum} px are hidden`] : [])],
     };

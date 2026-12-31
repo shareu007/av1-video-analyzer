@@ -317,6 +317,15 @@ test("real three-frame stream exposes KEY/INTER/INTER timeline summaries", () =>
     report.frames.map(({ headerSummary }) => headerSummary.baseQIdx),
     [87, 127, 128],
   );
+  assert.deepEqual(report.frames.map((frame) => frame.keyframe), [true, false, false]);
+  const raw = Buffer.concat(report.frames.map((frame) => THREE_FRAME_IVF.subarray(
+    frame.payloadRange.start,
+    frame.payloadRange.start + frame.payloadRange.length,
+  )));
+  const rawReport = analyzeBuffer(raw, { sourceName: "three-frame.obu" });
+  assert.equal(rawReport.frames.length, 3);
+  assert.deepEqual(rawReport.frames.map((frame) => frame.keyframe), [true, false, false]);
+  assert.equal(rawReport.summary.complete, true);
   assert.deepEqual(
     report.frames.map(({ headerSummary }) => headerSummary.loopFilterLevels),
     [[0, 0, 0, 0], [4, 4, 6, 0], [8, 8, 10, 0]],

@@ -41,6 +41,7 @@ const IVF_FRAME_HEADER_LENGTH = 12;
 export const DEFAULT_MAX_OBUS = 250_000;
 export const DEFAULT_MAX_SYNTAX_NODES = 500_000;
 export const DEFAULT_MAX_FRAMES = 250_000;
+export const DEFAULT_MAX_EXTRACT_BYTES = 256 * 1024 * 1024;
 
 function validateAnalysisBudgets(maxObus, maxSyntaxNodes, maxFrames = DEFAULT_MAX_FRAMES) {
   if (!Number.isSafeInteger(maxObus) || maxObus < 1) throw new RangeError("maxObus must be a positive safe integer");
@@ -166,17 +167,22 @@ function parseSyntaxPayloads(buffer, obus, diagnostics, frames = [], maxSyntaxNo
         const isFrameHeader = parsed.summary?.frameTypeName !== undefined;
         if (isFrameHeader) obu.frameHeaderSummary = parsed.summary;
         const frame = framesById.get(obu.frameId);
-        if (isFrameHeader && frame && !frame.headerSummary) frame.headerSummary = parsed.summary;
+        if (isFrameHeader && frame && (!frame.headerSummary || parsed.summary.showFrame || parsed.summary.showExistingFrame)) {
+          frame.headerSummary = parsed.summary;
+        }
+        if (isFrameHeader && frame) {
+          frame.keyframe = Boolean(frame.keyframe || parsed.summary.frameTypeName === "KEY_FRAME");
+        }
         if (isFrameHeader) {
           for (const slot of parsed.summary.invalidatedReferenceSlots ?? []) referenceSlots[slot] = null;
         }
-        if (isFrameHeader && obu.frameId !== null && parsed.summary.refreshFrameFlags !== undefined) {
+        if (isFrameHeader && parsed.summary.refreshFrameFlags !== undefined) {
           const sourceSlot = parsed.summary.showExistingFrame
             ? referenceSlots[parsed.summary.frameToShowMapIdx]
             : null;
           const refreshedFrameId = parsed.summary.showExistingFrame
             ? parsed.summary.referenceFrameIds?.[0] ?? obu.frameId
-            : obu.frameId;
+            : obu.frameId ?? obu.obuId;
           for (let slot = 0; slot < referenceSlots.length; slot += 1) {
             if ((parsed.summary.refreshFrameFlags & (1 << slot)) !== 0) {
               referenceSlots[slot] = {
@@ -188,6 +194,9 @@ function parseSyntaxPayloads(buffer, obus, diagnostics, frames = [], maxSyntaxNo
                   : parsed.summary.currentFrameId,
                 frameWidth: parsed.summary.frameWidth,
                 frameHeight: parsed.summary.frameHeight,
+                upscaledWidth: parsed.summary.upscaledWidth,
+                upscaledHeight: parsed.summary.upscaledHeight,
+                superresDenom: parsed.summary.superresDenom,
                 renderWidth: parsed.summary.renderWidth,
                 renderHeight: parsed.summary.renderHeight,
                 segmentation: parsed.summary.segmentation,
@@ -207,7 +216,7 @@ function parseSyntaxPayloads(buffer, obus, diagnostics, frames = [], maxSyntaxNo
   return syntaxNodes;
 }
 
-function analyzeRawObu(buffer, sourceName, maxObus, maxSyntaxNodes) {
+function analyzeRawObu(buffer, sourceName, maxObus, maxSyntaxNodes, maxFrames) {
   const parsed = parseObuSequence(buffer, {
     start: 0,
     end: buffer.length,
@@ -222,18 +231,59 @@ function analyzeRawObu(buffer, sourceName, maxObus, maxSyntaxNodes) {
       }),
     );
   }
+  const segments = [];
+  let segment = [];
+  for (const obu of parsed.obus) {
+    if (obu.type.code === 2 && segment.some((item) => [3, 4, 6].includes(item.type.code))) {
+      segments.push(segment);
+      segment = [];
+    }
+    segment.push(obu);
+  }
+  if (segment.length) segments.push(segment);
+  const frames = [];
+  for (const items of segments) {
+    if (!items.some((obu) => [3, 4, 6].includes(obu.type.code))) continue;
+    if (frames.length >= maxFrames) {
+      diagnostics.push(diagnostic(
+        "FRAME_RECORD_LIMIT_REACHED", Severity.ERROR,
+        "Frame indexing stopped because the configured frame-record budget was reached",
+        { range: byteRange(items[0].byteRange.start, 0), frameId: frames.length },
+      ));
+      break;
+    }
+    const frameId = frames.length;
+    const start = items[0].byteRange.start;
+    const last = items.at(-1).byteRange;
+    frames.push({
+      schemaVersion: SCHEMA_VERSION,
+      frameId,
+      decodeIndex: frameId,
+      timestamp: String(frameId),
+      pts: null,
+      dts: null,
+      duration: null,
+      sampleRange: byteRange(start, last.start + last.length - start),
+      payloadRange: byteRange(start, last.start + last.length - start),
+      declaredSize: last.start + last.length - start,
+      complete: items.every((obu) => obu.complete),
+      keyframe: false,
+      obuIds: items.map((obu) => obu.obuId),
+    });
+    for (const obu of items) obu.frameId = frameId;
+  }
   const syntaxNodes = parseSyntaxPayloads(
     buffer,
     parsed.obus,
     diagnostics,
-    [],
+    frames,
     maxSyntaxNodes,
   );
-  diagnostics.push(...validateReportSemantics({ container: null, frames: [], obus: parsed.obus }));
+  diagnostics.push(...validateReportSemantics({ container: null, frames, obus: parsed.obus }));
   return finalizeReport({
     source: sourceRecord(buffer, sourceName, InputFormat.LOW_OVERHEAD_OBU),
     container: null,
-    frames: [],
+    frames,
     obus: parsed.obus,
     syntaxNodes,
     diagnostics,
@@ -840,7 +890,7 @@ export function analyzeBuffer(
   if (format === InputFormat.IVF) return analyzeIvf(buffer, normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames);
   if (format === InputFormat.H264_ANNEXB) return analyzeH264AnnexB(buffer, { sourceName: normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames });
   if (format === InputFormat.HEVC_ANNEXB) return analyzeHevcAnnexB(buffer, { sourceName: normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames });
-  if (format === InputFormat.LOW_OVERHEAD_OBU) return analyzeRawObu(buffer, normalizedSourceName, maxObus, maxSyntaxNodes);
+  if (format === InputFormat.LOW_OVERHEAD_OBU) return analyzeRawObu(buffer, normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames);
   return finalizeReport({
     source: sourceRecord(buffer, normalizedSourceName, format),
     container: null,
@@ -862,7 +912,11 @@ function resolveFfmpegFromFfprobe(ffprobePath) {
   return path.join(dir, base);
 }
 
-async function extractElementaryStreamWithFfmpeg(buffer, stream, { ffprobePath = "ffprobe", signal = null, timeoutMs = 30000 } = {}) {
+async function extractElementaryStreamWithFfmpeg(
+  buffer,
+  stream,
+  { ffprobePath = "ffprobe", signal = null, timeoutMs = 30000, maxExtractBytes = DEFAULT_MAX_EXTRACT_BYTES } = {},
+) {
   const [{ spawn }, { mkdtemp, rm, writeFile }, osMod] = await Promise.all([
     import("node:child_process"),
     import("node:fs/promises"),
@@ -911,9 +965,9 @@ async function extractElementaryStreamWithFfmpeg(buffer, stream, { ffprobePath =
       else signal?.addEventListener("abort", onAbort, { once: true });
       child.stdout.on("data", (chunk) => {
         totalBytes += chunk.length;
-        if (totalBytes > 256 * 1024 * 1024) {
+        if (totalBytes > maxExtractBytes) {
           child.kill("SIGKILL");
-          finish(new Error("extracted elementary stream exceeds limit"));
+          finish(new Error(`extracted elementary stream exceeds the ${maxExtractBytes}-byte limit`));
           return;
         }
         chunks.push(chunk);
@@ -939,12 +993,16 @@ export async function analyzeMediaBuffer(
     sourceName = "<memory>", probe = probeMediaPackets,
     maxObus = DEFAULT_MAX_OBUS, maxSyntaxNodes = DEFAULT_MAX_SYNTAX_NODES,
     maxFrames = DEFAULT_MAX_FRAMES, signal = null,
+    maxExtractBytes = DEFAULT_MAX_EXTRACT_BYTES,
     ffprobePath = "ffprobe",
     nativeDemuxWorkerExecutable = null,
     nativeDemuxWorker = demuxBufferInNativeWorker,
   } = {},
 ) {
   validateAnalysisBudgets(maxObus, maxSyntaxNodes, maxFrames);
+  if (!Number.isSafeInteger(maxExtractBytes) || maxExtractBytes < 1) {
+    throw new RangeError("maxExtractBytes must be a positive safe integer");
+  }
   const normalizedSourceName = sourceName === "<memory>" ? sourceName : path.basename(sourceName);
   const format = detectInputFormat(buffer);
   const containerFormats = [InputFormat.ISOBMFF, InputFormat.MATROSKA, InputFormat.MPEGTS, InputFormat.FLV, InputFormat.AVI];
@@ -978,7 +1036,7 @@ export async function analyzeMediaBuffer(
         )],
       });
     }
-    const elementary = await extractElementaryStreamWithFfmpeg(buffer, stream, { ffprobePath, signal });
+    const elementary = await extractElementaryStreamWithFfmpeg(buffer, stream, { ffprobePath, signal, maxExtractBytes });
     let report;
     if (codec === "h264") {
       report = analyzeH264AnnexB(elementary, { sourceName: normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames });
@@ -987,8 +1045,25 @@ export async function analyzeMediaBuffer(
     } else {
       report = analyzeIvf(elementary, normalizedSourceName, maxObus, maxSyntaxNodes, maxFrames);
     }
+    for (let index = 0; index < report.frames.length; index += 1) {
+      const frame = report.frames[index];
+      const packet = metadata.packets?.[index];
+      if (!packet) continue;
+      frame.pts = packet.pts === undefined || packet.pts === null ? null : String(packet.pts);
+      frame.dts = packet.dts === undefined || packet.dts === null ? null : String(packet.dts);
+      frame.duration = packet.duration === undefined || packet.duration === null ? null : String(packet.duration);
+      frame.timestamp = String(packet.pts ?? packet.dts ?? frame.frameId);
+      frame.keyframe = Boolean(frame.keyframe || String(packet.flags ?? "").startsWith("K"));
+      const sourceStart = Number(packet.pos);
+      const sourceLength = Number(packet.size);
+      if (Number.isSafeInteger(sourceStart) && sourceStart >= 0 && Number.isSafeInteger(sourceLength) && sourceLength >= 0) {
+        frame.sourceRange = byteRange(sourceStart, sourceLength);
+      }
+      frame.byteCoordinateSpace = "extracted-es";
+    }
     report.source.format = format;
     report.source.size = buffer.length;
+    report.source.byteCoordinateSpace = "extracted-es";
     report.container = {
       type: format,
       codec: codec === "h265" ? "hevc" : codec,
@@ -997,7 +1072,7 @@ export async function analyzeMediaBuffer(
       timebase: stream.time_base ?? null,
       streamIndex: stream.index ?? 0,
     };
-    report.provenance.demux = { implementation: "ffprobe-ffmpeg-remux" };
+    report.provenance.demux = { implementation: "ffprobe-ffmpeg-remux", byteCoordinateSpace: "extracted-es" };
     return report;
   }
   let usesNativeDemux = nativeDemuxWorkerExecutable !== null;

@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { InputFormat, Severity } from "../src/model.js";
+import { scanAnnexBNalus } from "../src/codecs/bit-utils.js";
 import { probeMediaPackets } from "../src/media-probe.js";
 import { validateReportSemantics } from "../src/validator.js";
 import {
@@ -77,6 +78,19 @@ test("isH264AnnexB distinguishes H.264 Annex-B from HEVC, containers, and random
   assert.equal(isH264AnnexB(Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d])), false);
   assert.equal(isH264AnnexB(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81])), false);
   assert.equal(isH264AnnexB(Buffer.from([0x12, 0x34, 0x56, 0x78])), false);
+});
+
+test("Annex-B record budgets bound the final retained NALU at the next start code", () => {
+  const input = Buffer.from([
+    0, 0, 1, 0x65, 0x88, 0x80,
+    0, 0, 1, 0x41, 0x9a, 0x20,
+    0, 0, 1, 0x41, 0x9a, 0x40,
+  ]);
+  const nalus = scanAnnexBNalus(input, { maxNalus: 2 });
+  assert.equal(nalus.length, 2);
+  assert.equal(nalus[0].byteRange.start + nalus[0].byteRange.length, 6);
+  assert.equal(nalus[1].byteRange.start + nalus[1].byteRange.length, 12);
+  assert.equal(nalus[1].nalLength, 3);
 });
 
 test("H.264 MP4 (avcC + IDR/P/B, 192x128) extracts SPS/PPS ranges, slice headers, QP, and Inspector model", { skip: !HAS_LIBX264 }, async () => {
@@ -371,6 +385,24 @@ test("detectH264RateControl is strictly factual across CRF, CBR HRD, and strippe
   assert.equal(vbrSyntheticRc.cbrFlag, 0);
   assert.equal(vbrSyntheticRc.rateControlMode, "Unknown");
   assert.equal(vbrSyntheticRc.timingInfo?.fps, 25);
+});
+
+test("weighted-prediction P slices read pred_weight_table before reference marking and slice_qp_delta", () => {
+  const weightedPSlice = Buffer.from(
+    "AAAAAWdkACCscoRAoC/5cBEAAAMAAQAAAwA8DxgxhGAAAAABaOhDgZyyLAAAAAFnZAAgrHKEQKAv+XARAAADAAEAAAMAPA8YMYRgAAAAAWjoQ4GcsiwAAAABQZoYtJqBAWiZTAv/ExlpBNEnHDqMLkqxQG3ieIz4SLGxtW65ezvDqpLeVPlD2NEszGilHuDE7o8YTy9MDkDn7Xl12ADqNCvzE9SIo/qqZbb23k96K003Cc3eCTT13SjTd8E+X9/Qk00YtKv1kBXCl5wpWv38VlsQycykZ0Zbig1KLqlfyGnTt1Atuc7Fs6MLyphCXTjCg+lV/sQEVswU6tdQOSp7HvhvlI6C+GnNyce5FzdDFDdFWx0B0ifSSfH2JQvuD9sEJHnp3EKu73TqBhjrQUYIpSZUav8irh/wsFMzHbiIA5TrG+xwz9/6ADTnWt/JTJuKV+U6H5pb",
+    "base64",
+  );
+  const report = analyzeH264AnnexB(weightedPSlice, { sourceName: "weighted-p.h264" });
+  assert.equal(report.summary.errorCount, 0);
+  assert.equal(report.obus.find((obu) => obu.type.code === 8).ppsSummary.weightedPredFlag, 1);
+  assert.equal(report.frames[0].headerSummary.slices[0].sliceType, "P");
+  assert.equal(report.obus.find((obu) => obu.sliceHeaderSummary).sliceHeaderSummary.sliceQpDelta, -1);
+  assert.equal(report.obus.find((obu) => obu.sliceHeaderSummary).sliceHeaderSummary.cabacInitIdc, 0);
+  assert.equal(report.frames[0].headerSummary.slices[0].sliceQp, 0);
+  const weightNodes = report.syntaxNodes.filter((node) => node.path.includes("pred_weight_table"));
+  assert.ok(weightNodes.some((node) => node.path.endsWith("luma_weight_flag")));
+  assert.ok(weightNodes.every((node) => Number.isSafeInteger(node.bitRange.startBit) && Number.isSafeInteger(node.bitRange.lengthBits)));
+  assert.ok(weightNodes.every((node) => node.bitRange.startBit >= report.obus.find((obu) => obu.obuId === node.obuId).byteRange.start * 8));
 });
 
 test("truncated and corrupt H.264 NALUs and avcC records emit diagnostics without crashing", () => {

@@ -72,6 +72,10 @@ async function stageBackend() {
     path.join(REPO_ROOT, "bin", "open-video-analyzer-gui.mjs"),
     path.join(BACKEND_DEST, "bin", "open-video-analyzer-gui.mjs"),
   );
+  await cp(
+    path.join(REPO_ROOT, "bin", "open-video-analyzer.mjs"),
+    path.join(BACKEND_DEST, "bin", "open-video-analyzer.mjs"),
+  );
   await cp(path.join(REPO_ROOT, "src"), path.join(BACKEND_DEST, "src"), { recursive: true });
   await cp(path.join(REPO_ROOT, "public"), path.join(BACKEND_DEST, "public"), { recursive: true });
 }

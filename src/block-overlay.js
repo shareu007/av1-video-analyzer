@@ -76,7 +76,7 @@ export function validateBlockOverlayDocument(document, report) {
       if (!Array.isArray(refs) || refs.length > 2 || refs.some((value) => !Number.isInteger(value) || value < 0 || value > 7)) {
         throw new Error(`frame ${item.frameId} block ${index} refs must contain at most two slots in 0..7`);
       }
-      const hasV2Details = ["miRow", "miColumn", "compoundType", "quantDelta"]
+      const hasV2Details = ["miRow", "miColumn", "compoundType", "quantDelta", "filterSummary", "cdefLevel", "cdefStrength"]
         .some((key) => Object.hasOwn(block, key));
       return {
         blockId: index,
@@ -103,6 +103,9 @@ export function validateBlockOverlayDocument(document, report) {
           miColumn: optionalInteger(block.miColumn, { minimum: 0, maximum: 268_435_455, label: `frame ${item.frameId} block ${index} miColumn` }),
           compoundType: optionalText(block.compoundType, `frame ${item.frameId} block ${index} compoundType`),
           quantDelta: optionalInteger(block.quantDelta, { minimum: -255, maximum: 255, label: `frame ${item.frameId} block ${index} quantDelta` }),
+          filterSummary: optionalInteger(block.filterSummary, { minimum: 0, maximum: 2_147_483_647, label: `frame ${item.frameId} block ${index} filterSummary` }),
+          cdefLevel: optionalInteger(block.cdefLevel, { minimum: 0, maximum: 255, label: `frame ${item.frameId} block ${index} cdefLevel` }),
+          cdefStrength: optionalInteger(block.cdefStrength, { minimum: 0, maximum: 255, label: `frame ${item.frameId} block ${index} cdefStrength` }),
         } : {}),
       };
     });

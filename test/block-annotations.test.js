@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { blockAnnotationContent, layoutBlockAnnotations, paintBlockAnnotationElements } from "../public/block-annotations.js";
+import { blockAnnotationContent, layoutBlockAnnotations, paintBlockAnnotationElements, predictionReferenceLabel } from "../public/block-annotations.js";
 import { buildReferenceStateIndex } from "../public/reference-state.js";
 
 function documentMock() {
@@ -84,20 +84,25 @@ test("motion annotations scale precision, signs, refs and compound vectors", () 
   const content = blockAnnotationContent({ mode: "inter", refs: [2, 7], mv: [
     { x: -8, y: 4, precision: "1/2 pel" }, { x: 8, y: -4, precision: "1/4 pel" },
   ] }, "motion");
-  assert.deepEqual(content.lines, ["MV1 R2 (-4, +2) px", "MV2 R7 (+2, -1) px"]);
+  assert.deepEqual(content.lines, ["MV1 R1 (-4, +2) px", "MV2 R6 (+2, -1) px"]);
   assert.match(content.detail.join(" "), /Δx: right \+ \/ left − · Δy: down \+ \/ up −/);
 });
 
 test("motion handles zero, unknown precision, filtering and switched-off wording", () => {
-  const block = { mode: "inter", refs: [0, 3], mv: [
+  const block = { mode: "inter", refs: [0, 1], mv: [
     { x: 0, y: 0, precision: "integer" }, { x: 1, y: 0, precision: "unknown" },
   ] };
-  assert.deepEqual(blockAnnotationContent(block, "motion").lines, ["MV1 R0 • 0 px", "MV2 R3 ? px"]);
-  assert.deepEqual(blockAnnotationContent(block, "motion", { component: "primary" }).lines, ["MV1 R0 • 0 px"]);
+  const referenceState = { codec: "h264" };
+  assert.deepEqual(blockAnnotationContent(block, "motion", { referenceState }).lines, ["MV1 L0[?] • 0 px", "MV2 L1[?] ? px"]);
+  assert.deepEqual(blockAnnotationContent(block, "motion", { component: "primary", referenceState }).lines, ["MV1 L0[?] • 0 px"]);
   assert.deepEqual(blockAnnotationContent({ ...block, mv: [{ x: 1, y: 0, precision: "integer" }] }, "motion", { minimumMagnitudePixels: 2 }).lines, ["Below MV threshold"]);
   const off = blockAnnotationContent(block, "motion", { showMotionVectors: false });
   assert.deepEqual(off.lines, ["Vectors hidden"]);
   assert.match(off.detail.join(" "), /switched off/);
+  assert.equal(predictionReferenceLabel(1, "av1"), "R0");
+  assert.equal(predictionReferenceLabel(2, "av1"), "R1");
+  assert.equal(predictionReferenceLabel(0, "h264"), "L0[?]");
+  assert.equal(predictionReferenceLabel(1, "hevc"), "L1[?]");
 });
 
 test("layout keeps labels inside blocks, omits tiny blocks, and zoom reveals detail", () => {

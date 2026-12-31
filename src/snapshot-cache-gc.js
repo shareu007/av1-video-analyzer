@@ -107,7 +107,7 @@ async function addStagingCandidates(
     if (!entry.isDirectory() || !STAGING_DIRECTORY_PATTERN.test(entry.name)) continue;
     const target = path.join(directory, entry.name);
     const metadata = await stat(target);
-    if (now - metadata.mtimeMs < minimumAgeMs) continue;
+    if (minimumAgeMs > 0 && now - metadata.mtimeMs < minimumAgeMs) continue;
     candidates.push({
       category: "expired-staging",
       scope,
@@ -242,7 +242,7 @@ async function addQueryIndexStagingCandidates(
     if (!entry.isFile() || !STAGING_FILE_PATTERN.test(entry.name)) continue;
     const target = path.join(directory, entry.name);
     const metadata = await stat(target);
-    if (now - metadata.mtimeMs < minimumAgeMs) continue;
+    if (minimumAgeMs > 0 && now - metadata.mtimeMs < minimumAgeMs) continue;
     candidates.push({
       category: "expired-query-index-staging",
       scope: "snapshot-query-index",

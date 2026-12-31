@@ -14,8 +14,10 @@ export function validateReportSemantics({ container, frames, obus }) {
         { range: frame.payloadRange, frameId: frame.frameId },
       ));
     }
+    const displayWidth = summary.upscaledWidth ?? summary.frameWidth;
+    const displayHeight = summary.upscaledHeight ?? summary.frameHeight;
     if (container?.width && container?.height && summary.frameTypeName === "KEY_FRAME" &&
-        (summary.frameWidth !== container.width || summary.frameHeight !== container.height)) {
+        (displayWidth !== container.width || displayHeight !== container.height)) {
       diagnostics.push(diagnostic(
         "CONTAINER_CODED_DIMENSIONS_MISMATCH",
         Severity.WARNING,
@@ -31,7 +33,8 @@ export function validateReportSemantics({ container, frames, obus }) {
           `Frame ${frame.frameId} reference ${index} points to an uninitialized slot`,
           { range: frame.payloadRange, frameId: frame.frameId },
         ));
-      } else if (referenceFrameId >= frame.frameId) {
+      } else if (referenceFrameId > frame.frameId || (referenceFrameId === frame.frameId
+        && !obus.some((obu) => obu.frameId === frame.frameId && obu.frameHeaderSummary && obu.frameHeaderSummary !== summary))) {
         diagnostics.push(diagnostic(
           "REFERENCE_FRAME_NOT_EARLIER",
           Severity.ERROR,

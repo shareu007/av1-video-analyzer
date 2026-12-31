@@ -156,9 +156,7 @@ export function attachPreviewPan(viewport, { viewState = {}, zoom = null } = {})
     return setZoom(measured.picture.width / zoom.sourceWidth * factor, anchor);
   };
   const onWheel = (event) => {
-    // Leave browser zoom shortcuts and controls alone; consume only vertical
-    // wheel gestures inside the picture viewport, including at zoom limits.
-    if (!canZoom || event.ctrlKey || event.metaKey || isControl(event.target, viewport)
+    if (!canZoom || (!event.ctrlKey && !event.metaKey) || isControl(event.target, viewport)
       || !Number.isFinite(event.deltaY) || event.deltaY === 0) return;
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
     const pixels = Math.max(-240, Math.min(240, event.deltaY * unit));

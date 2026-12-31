@@ -110,6 +110,7 @@ test("CLI help and version do not require an input", async () => {
   assert.match(help.value(), /--max-obus/);
   assert.match(help.value(), /--max-syntax-nodes/);
   assert.match(help.value(), /--max-frames/);
+  assert.match(help.value(), /--max-extract-bytes/);
   assert.match(help.value(), /--snapshot-dir/);
   assert.match(help.value(), /gc-cache/);
   assert.match(help.value(), /query <snapshot-id>/);
@@ -119,6 +120,14 @@ test("CLI help and version do not require an input", async () => {
   assert.match(help.value(), /--projection/);
   assert.match(help.value(), /--apply/);
   assert.match(version.value(), /^\d+\.\d+\.\d+\n$/);
+  await assert.rejects(
+    runCli(["analyze", "unused.ts", "--max-extract-bytes", "0"]),
+    /--max-extract-bytes requires a positive safe integer/,
+  );
+  await assert.rejects(
+    runCli(["batch", "unused", "--max-extract-bytes", "1"]),
+    /--max-extract-bytes is supported only by analyze\/compare/,
+  );
 });
 
 test("CLI runs a cache recovery rehearsal without mutating the source store", async () => {

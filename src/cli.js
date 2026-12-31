@@ -9,7 +9,7 @@ import {
 import path from "node:path";
 
 import {
-  analyzeMediaBuffer, DEFAULT_MAX_FRAMES, DEFAULT_MAX_OBUS, DEFAULT_MAX_SYNTAX_NODES,
+  analyzeMediaBuffer, DEFAULT_MAX_EXTRACT_BYTES, DEFAULT_MAX_FRAMES, DEFAULT_MAX_OBUS, DEFAULT_MAX_SYNTAX_NODES,
 } from "./analyzer.js";
 import { compareVideoFrames } from "./frame-compare.js";
 import { stringifyCanonical, stringifyReport } from "./json.js";
@@ -68,6 +68,7 @@ Options:
   --max-obus <n>   Publish at most n OBU records (default ${DEFAULT_MAX_OBUS})
   --max-syntax-nodes <n>  Publish at most n syntax fields (default ${DEFAULT_MAX_SYNTAX_NODES})
   --max-frames <n> Publish at most n frame records (default ${DEFAULT_MAX_FRAMES})
+  --max-extract-bytes <n>  Demux at most n bytes for TS/FLV/AVI (default ${DEFAULT_MAX_EXTRACT_BYTES})
   --native-demux-worker <path>  Use the isolated native demux process for analyze/compare
   --snapshot-dir <path>  Read/write immutable snapshots (required by index/replay/merge commands)
   --minimum-age-ms <n>  Ignore newer staging transactions (gc-cache only; default ${DEFAULT_CACHE_GC_MINIMUM_AGE_MS})
@@ -154,6 +155,7 @@ function parseArguments(argv) {
     maxObus: DEFAULT_MAX_OBUS,
     maxSyntaxNodes: DEFAULT_MAX_SYNTAX_NODES,
     maxFrames: DEFAULT_MAX_FRAMES,
+    maxExtractBytes: DEFAULT_MAX_EXTRACT_BYTES,
     snapshotDirectory: null,
     derivedSnapshotIds: [],
     csv: false,
@@ -309,6 +311,15 @@ function parseArguments(argv) {
         options.maxFrames = Number(argv[++index]);
         if (!Number.isSafeInteger(options.maxFrames) || options.maxFrames <= 0) {
           throw new Error("--max-frames requires a positive safe integer");
+        }
+        break;
+      case "--max-extract-bytes":
+        if (!["analyze", "compare"].includes(options.action)) {
+          throw new Error("--max-extract-bytes is supported only by analyze/compare");
+        }
+        options.maxExtractBytes = Number(argv[++index]);
+        if (!Number.isSafeInteger(options.maxExtractBytes) || options.maxExtractBytes <= 0) {
+          throw new Error("--max-extract-bytes requires a positive safe integer");
         }
         break;
       case "--native-demux-worker":
@@ -610,11 +621,13 @@ export async function runCli(
       analyzeMediaBuffer(input, {
         sourceName: options.input, maxObus: options.maxObus,
         maxSyntaxNodes: options.maxSyntaxNodes, maxFrames: options.maxFrames,
+        maxExtractBytes: options.maxExtractBytes,
         nativeDemuxWorkerExecutable: options.nativeDemuxWorkerExecutable,
       }),
       analyzeMediaBuffer(candidate, {
         sourceName: options.candidate, maxObus: options.maxObus,
         maxSyntaxNodes: options.maxSyntaxNodes, maxFrames: options.maxFrames,
+        maxExtractBytes: options.maxExtractBytes,
         nativeDemuxWorkerExecutable: options.nativeDemuxWorkerExecutable,
       }),
     ]);
@@ -660,6 +673,7 @@ export async function runCli(
   const report = await analyzeMediaBuffer(input, {
     sourceName: options.input, maxObus: options.maxObus,
     maxSyntaxNodes: options.maxSyntaxNodes, maxFrames: options.maxFrames,
+    maxExtractBytes: options.maxExtractBytes,
     nativeDemuxWorkerExecutable: options.nativeDemuxWorkerExecutable,
   });
   const json = stringifyReport(report, { pretty: options.pretty });

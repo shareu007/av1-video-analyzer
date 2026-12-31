@@ -15,6 +15,7 @@ import {
   scanAnnexBNalus,
   scanLengthPrefixedNalus,
 } from "./bit-utils.js";
+import { resolveH264ReferencePictures } from "./reference-pictures.js";
 
 export const DEFAULT_MAX_OBUS = 250_000;
 export const DEFAULT_MAX_SYNTAX_NODES = 500_000;
@@ -603,6 +604,7 @@ function parseSpsPayload(rbsp, rbspToRawOffset, obu, { nextSyntaxNodeId, maxNode
     let offsetForNonRefPic = 0;
     let offsetForTopToBottomField = 0;
     let numRefFramesInPicOrderCntCycle = 0;
+    const offsetForRefFrame = [];
 
     if (picOrderCntType === 0) {
       log2MaxPicOrderCntLsbMinus4 = addUe(reader, builder, "sps.log2_max_pic_order_cnt_lsb_minus4");
@@ -626,7 +628,7 @@ function parseSpsPayload(rbsp, rbspToRawOffset, obu, { nextSyntaxNodeId, maxNode
         );
       }
       for (let i = 0; i < numRefFramesInPicOrderCntCycle; i += 1) {
-        addSe(reader, builder, `sps.offset_for_ref_frame[${i}]`);
+        offsetForRefFrame.push(addSe(reader, builder, `sps.offset_for_ref_frame[${i}]`));
       }
     } else if (picOrderCntType > 2) {
       throw new RangeError(`invalid pic_order_cnt_type: ${picOrderCntType}`);
@@ -855,6 +857,7 @@ function parseSpsPayload(rbsp, rbspToRawOffset, obu, { nextSyntaxNodeId, maxNode
       offsetForNonRefPic,
       offsetForTopToBottomField,
       numRefFramesInPicOrderCntCycle,
+      offsetForRefFrame,
       maxNumRefFrames,
       gapsInFrameNumValueAllowedFlag,
       picWidthInMbsMinus1,
@@ -1572,6 +1575,8 @@ function parseSliceHeaderPayload(
       }
     }
 
+    const refPicListModificationL0 = [];
+    const refPicListModificationL1 = [];
     // ref_pic_list_modification() (ITU-T H.264 §7.3.3.1)
     if (sliceTypeMod !== 2 && sliceTypeMod !== 4) {
       const modL0Flag = addU(
@@ -1590,17 +1595,19 @@ function parseSliceHeaderPayload(
           );
           if (idc === 3) break;
           if (idc === 0 || idc === 1) {
-            addUe(
+            const value = addUe(
               reader,
               builder,
               `slice_header.ref_pic_list_modification_l0[${safety}].abs_diff_pic_num_minus1`,
             );
+            refPicListModificationL0.push({ idc, value });
           } else if (idc === 2) {
-            addUe(
+            const value = addUe(
               reader,
               builder,
               `slice_header.ref_pic_list_modification_l0[${safety}].long_term_pic_num`,
             );
+            refPicListModificationL0.push({ idc, value });
           } else {
             throw new RangeError(`invalid modification_of_pic_nums_idc (L0): ${idc}`);
           }
@@ -1625,17 +1632,19 @@ function parseSliceHeaderPayload(
           );
           if (idc === 3) break;
           if (idc === 0 || idc === 1) {
-            addUe(
+            const value = addUe(
               reader,
               builder,
               `slice_header.ref_pic_list_modification_l1[${safety}].abs_diff_pic_num_minus1`,
             );
+            refPicListModificationL1.push({ idc, value });
           } else if (idc === 2) {
-            addUe(
+            const value = addUe(
               reader,
               builder,
               `slice_header.ref_pic_list_modification_l1[${safety}].long_term_pic_num`,
             );
+            refPicListModificationL1.push({ idc, value });
           } else {
             throw new RangeError(`invalid modification_of_pic_nums_idc (L1): ${idc}`);
           }
@@ -1653,49 +1662,35 @@ function parseSliceHeaderPayload(
       if (sps.chromaArrayType !== 0) {
         addUe(reader, builder, "slice_header.pred_weight_table.chroma_log2_weight_denom");
       }
-      const l0Count = Math.min(numRefIdxL0ActiveMinus1 + 1, 32);
-      for (let i = 0; i < l0Count; i += 1) {
-        const lumaWeightFlag = readU(reader, 1);
-        if (lumaWeightFlag) {
-          readSe(reader);
-          readSe(reader);
-        }
-        if (sps.chromaArrayType !== 0) {
-          const chromaWeightFlag = readU(reader, 1);
-          if (chromaWeightFlag) {
-            readSe(reader);
-            readSe(reader);
-            readSe(reader);
-            readSe(reader);
-          }
-        }
-      }
-      if (sliceTypeMod === 1) {
-        const l1Count = Math.min(numRefIdxL1ActiveMinus1 + 1, 32);
-        for (let i = 0; i < l1Count; i += 1) {
-          const lumaWeightFlag = readU(reader, 1);
+      const readWeightList = (listName, count) => {
+        for (let i = 0; i < count; i += 1) {
+          const prefix = `slice_header.pred_weight_table.${listName}[${i}]`;
+          const lumaWeightFlag = addU(reader, builder, `${prefix}.luma_weight_flag`, 1);
           if (lumaWeightFlag) {
-            readSe(reader);
-            readSe(reader);
+            addSe(reader, builder, `${prefix}.luma_weight`);
+            addSe(reader, builder, `${prefix}.luma_offset`);
           }
           if (sps.chromaArrayType !== 0) {
-            const chromaWeightFlag = readU(reader, 1);
+            const chromaWeightFlag = addU(reader, builder, `${prefix}.chroma_weight_flag`, 1);
             if (chromaWeightFlag) {
-              readSe(reader);
-              readSe(reader);
-              readSe(reader);
-              readSe(reader);
+              for (let component = 0; component < 2; component += 1) {
+                addSe(reader, builder, `${prefix}.chroma_weight[${component}]`);
+                addSe(reader, builder, `${prefix}.chroma_offset[${component}]`);
+              }
             }
           }
         }
-      }
+      };
+      readWeightList("l0", Math.min(numRefIdxL0ActiveMinus1 + 1, 32));
+      if (sliceTypeMod === 1) readWeightList("l1", Math.min(numRefIdxL1ActiveMinus1 + 1, 32));
     }
 
+    const decRefPicMarking = { operations: [] };
     // dec_ref_pic_marking() (ITU-T H.264 §7.3.3.3)
     if (obu.header.nalRefIdc !== 0) {
       if (idrPicFlag) {
-        addU(reader, builder, "slice_header.dec_ref_pic_marking.no_output_of_prior_pics_flag", 1);
-        addU(reader, builder, "slice_header.dec_ref_pic_marking.long_term_reference_flag", 1);
+        decRefPicMarking.noOutputOfPriorPicsFlag = addU(reader, builder, "slice_header.dec_ref_pic_marking.no_output_of_prior_pics_flag", 1);
+        decRefPicMarking.longTermReferenceFlag = addU(reader, builder, "slice_header.dec_ref_pic_marking.long_term_reference_flag", 1);
       } else {
         const adaptive = addU(
           reader,
@@ -1703,6 +1698,7 @@ function parseSliceHeaderPayload(
           "slice_header.dec_ref_pic_marking.adaptive_ref_pic_marking_mode_flag",
           1,
         );
+        decRefPicMarking.adaptiveRefPicMarkingModeFlag = adaptive;
         if (adaptive) {
           let safety = 0;
           while (safety < 64) {
@@ -1712,29 +1708,31 @@ function parseSliceHeaderPayload(
               `slice_header.dec_ref_pic_marking.mmco[${safety}].memory_management_control_operation`,
             );
             if (mmco === 0) break;
+            const operation = { mmco };
+            decRefPicMarking.operations.push(operation);
             if (mmco === 1 || mmco === 3) {
-              addUe(
+              operation.differenceOfPicNumsMinus1 = addUe(
                 reader,
                 builder,
                 `slice_header.dec_ref_pic_marking.mmco[${safety}].difference_of_pic_nums_minus1`,
               );
             }
             if (mmco === 2) {
-              addUe(
+              operation.longTermPicNum = addUe(
                 reader,
                 builder,
                 `slice_header.dec_ref_pic_marking.mmco[${safety}].long_term_pic_num`,
               );
             }
             if (mmco === 3 || mmco === 6) {
-              addUe(
+              operation.longTermFrameIdx = addUe(
                 reader,
                 builder,
                 `slice_header.dec_ref_pic_marking.mmco[${safety}].long_term_frame_idx`,
               );
             }
             if (mmco === 4) {
-              addUe(
+              operation.maxLongTermFrameIdxPlus1 = addUe(
                 reader,
                 builder,
                 `slice_header.dec_ref_pic_marking.mmco[${safety}].max_long_term_frame_idx_plus1`,
@@ -1813,6 +1811,15 @@ function parseSliceHeaderPayload(
       deltaPicOrderCnt,
       numRefIdxL0Active: numRefIdxL0ActiveMinus1 + 1,
       numRefIdxL1Active: sliceTypeMod === 1 ? numRefIdxL1ActiveMinus1 + 1 : 0,
+      refPicListModificationL0,
+      refPicListModificationL1,
+      decRefPicMarking,
+      picOrderCntType: sps.picOrderCntType,
+      log2MaxFrameNumMinus4: sps.log2MaxFrameNumMinus4,
+      log2MaxPicOrderCntLsbMinus4: sps.log2MaxPicOrderCntLsbMinus4,
+      offsetForRefFrame: sps.offsetForRefFrame,
+      offsetForNonRefPic: sps.offsetForNonRefPic,
+      maxNumRefFrames: sps.maxNumRefFrames,
       cabacInitIdc,
       sliceQpDelta,
       sliceQp,
@@ -2067,9 +2074,11 @@ function buildFrameHeaderSummary(frameObus, spsMap, ppsMap, fallbackSps) {
   const isIdr = sliceObus.some((o) => o.header.nalUnitType === 5);
   const frameTypeName = isIdr ? "IDR" : primarySlice.sliceTypeName;
   const frameWidth = sps?.frameWidth ?? null;
-  const frameHeight = sps?.frameHeight ?? null;
+  const fullFrameHeight = sps?.frameHeight ?? null;
+  const frameHeight = primarySlice.fieldPicFlag && fullFrameHeight !== null ? Math.ceil(fullFrameHeight / 2) : fullFrameHeight;
   const mbCols = sps?.mbCols ?? (frameWidth ? Math.ceil(frameWidth / 16) : null);
-  const mbRows = sps?.mbRows ?? (frameHeight ? Math.ceil(frameHeight / 16) : null);
+  const fullMbRows = sps?.mbRows ?? (fullFrameHeight ? Math.ceil(fullFrameHeight / 16) : null);
+  const mbRows = primarySlice.fieldPicFlag && fullMbRows !== null ? Math.ceil(fullMbRows / 2) : fullMbRows;
   const baseQp = primarySlice.sliceQp ?? (pps ? pps.initQp : null);
 
   const slices = sliceObus.map((o, idx) => ({
@@ -2097,6 +2106,25 @@ function buildFrameHeaderSummary(frameObus, spsMap, ppsMap, fallbackSps) {
     ppsId: pps?.ppsId ?? primarySlice.ppsId ?? null,
     frameNum: primarySlice.frameNum,
     pocLsb: primarySlice.pocLsb,
+    idrPicFlag: primarySlice.idrPicFlag,
+    nalRefIdc: primarySlice.nalRefIdc,
+    sliceTypeMod: primarySlice.sliceTypeMod,
+    fieldPicFlag: primarySlice.fieldPicFlag,
+    bottomFieldFlag: primarySlice.bottomFieldFlag,
+    deltaPicOrderCntBottom: primarySlice.deltaPicOrderCntBottom,
+    deltaPicOrderCnt: primarySlice.deltaPicOrderCnt,
+    numRefIdxL0Active: primarySlice.numRefIdxL0Active ?? 0,
+    numRefIdxL1Active: primarySlice.numRefIdxL1Active ?? 0,
+    refPicListModificationL0: primarySlice.refPicListModificationL0 ?? [],
+    refPicListModificationL1: primarySlice.refPicListModificationL1 ?? [],
+    decRefPicMarking: primarySlice.decRefPicMarking ?? { operations: [] },
+    picOrderCntType: sps?.picOrderCntType ?? 2,
+    log2MaxFrameNumMinus4: sps?.log2MaxFrameNumMinus4 ?? 4,
+    log2MaxPicOrderCntLsbMinus4: sps?.log2MaxPicOrderCntLsbMinus4 ?? 4,
+    offsetForRefFrame: sps?.offsetForRefFrame ?? [],
+    offsetForNonRefPic: sps?.offsetForNonRefPic ?? 0,
+    offsetForTopToBottomField: sps?.offsetForTopToBottomField ?? 0,
+    maxNumRefFrames: sps?.maxNumRefFrames ?? 16,
     entropyCoding: pps ? pps.entropyCoding : null,
     bitDepth: sps ? sps.bitDepth : 8,
     chromaFormat: sps ? sps.chromaFormat : "4:2:0",
@@ -2306,6 +2334,13 @@ export function analyzeH264AnnexB(
     }
   }
   flushCurrentAu();
+  resolveH264ReferencePictures(frames);
+  if (frames.length === 0 && obus.some((obu) => [15, 20].includes(obu.header?.nalUnitType))) {
+    diagnostics.push(diagnostic(
+      "H264_SVC_STREAM_UNSUPPORTED", Severity.WARNING,
+      "SVC subset SPS and coded slices are indexed, but SVC picture decoding is not supported",
+    ));
+  }
 
   const width = state.firstSps?.frameWidth ?? null;
   const height = state.firstSps?.frameHeight ?? null;
@@ -2744,6 +2779,8 @@ export function analyzeH264ContainerPackets(
       break;
     }
   }
+
+  resolveH264ReferencePictures(frames);
 
   const width = state.firstSps?.frameWidth ?? stream?.width ?? null;
   const height = state.firstSps?.frameHeight ?? stream?.height ?? null;

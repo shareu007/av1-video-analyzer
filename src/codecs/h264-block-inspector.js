@@ -32,7 +32,9 @@ export function parseFfmpegH264MbDebug(stderrText) {
 
     const row = [];
     let valid = true;
-    for (let pos = 0; pos + 3 <= payload.length; pos += 5) {
+    const rowPrefixLength = payload.search(/(?:\s\d|\d{2}|-\d)[iIPSDd><XAg?]/u);
+    if (rowPrefixLength < 0 || !/^[\s\d]*$/u.test(payload.slice(0, rowPrefixLength))) continue;
+    for (let pos = rowPrefixLength; pos + 3 <= payload.length; pos += 5) {
       const c0 = payload[pos];
       const c1 = payload[pos + 1];
       const c2 = payload[pos + 2];

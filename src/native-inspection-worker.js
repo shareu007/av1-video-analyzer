@@ -44,6 +44,15 @@ const PARTITIONS = [
   "vert_a", "vert_b", "horz_4", "vert_4",
 ];
 const MV_PRECISIONS = ["integer", "1/2 pel", "1/4 pel", "1/8 pel"];
+const PREDICTION_MODES = [
+  "DC_PRED", "V_PRED", "H_PRED", "D45_PRED", "D135_PRED", "D113_PRED", "D157_PRED",
+  "D203_PRED", "D67_PRED", "SMOOTH_PRED", "SMOOTH_V_PRED", "SMOOTH_H_PRED", "PAETH_PRED",
+  "NEARESTMV", "NEARMV", "GLOBALMV", "NEWMV", "NEAREST_NEARESTMV", "NEAR_NEARMV",
+  "NEAREST_NEWMV", "NEW_NEARESTMV", "NEAR_NEWMV", "NEW_NEARMV", "GLOBAL_GLOBALMV", "NEW_NEWMV",
+];
+const TX_SIZES = ["4x4", "8x8", "16x16", "32x32", "64x64", "4x8", "8x4", "8x16", "16x8", "16x32", "32x16", "32x64", "64x32", "4x16", "16x4", "8x32", "32x8", "16x64", "64x16"];
+const COMPOUND_TYPES = ["AVERAGE", "DISTWTD", "WEDGE", "DIFFWTD"];
+const INTERPOLATION_FILTERS = ["EIGHTTAP", "EIGHTTAP_SMOOTH", "EIGHTTAP_SHARP", "BILINEAR", "SWITCHABLE"];
 
 export class NativeInspectionWorkerError extends Error {
   constructor(message, { code = "NATIVE_INSPECTION_WORKER_FAILED", status = null } = {}) {
@@ -258,6 +267,12 @@ function decodeBlock(record, expectedFrameId, expectedBlockId) {
     });
   }
   const vectors = [decodeMotionVector(record, 72), decodeMotionVector(record, 84)].filter(Boolean);
+  const intraCode = signed16(record, 56);
+  const interCode = signed16(record, 58);
+  const txSizeCode = signed16(record, 60);
+  const filter0 = filterSummary >= 0 ? filterSummary & 15 : null;
+  const filter1 = filterSummary >= 0 ? (filterSummary >>> 4) & 15 : null;
+  const filterName = (code) => INTERPOLATION_FILTERS[code] ?? `FILTER_${code}`;
   return {
     blockId,
     plane,
@@ -269,19 +284,22 @@ function decodeBlock(record, expectedFrameId, expectedBlockId) {
     segmentId: segmentId === 255 ? null : segmentId,
     skip: (flags & BLOCK_FLAG_SKIP) !== 0,
     mode: MODES[mode],
-    intraMode: optionalCode(signed16(record, 56), "INTRA"),
-    interMode: optionalCode(signed16(record, 58), "INTER"),
+    intraMode: intraCode === -1 ? null : PREDICTION_MODES[intraCode] ?? `INTRA_${intraCode}`,
+    interMode: interCode === -1 ? null : PREDICTION_MODES[interCode] ?? `INTER_${interCode}`,
     refs: [reference0, reference1].filter((value) => value !== 255),
     qindex: (flags & BLOCK_FLAG_QINDEX_VALID) !== 0 ? qindex : null,
     mv: vectors,
-    txSize: optionalCode(signed16(record, 60), "TX_SIZE"),
+    txSize: txSizeCode === -1 ? null : TX_SIZES[txSizeCode] ?? `TX_SIZE_${txSizeCode}`,
     txType: optionalCode(signed16(record, 62), "TX_TYPE"),
     coeffNonZero: coeffNonZero === -1 ? null : coeffNonZero,
-    filter: filterSummary === -1 ? null : `FILTER_${filterSummary}`,
+    filter: filterSummary === -1 ? null : filter0 === filter1 ? filterName(filter0) : `${filterName(filter0)}/${filterName(filter1)}`,
+    filterSummary: filterSummary === -1 ? null : filterSummary,
+    cdefLevel: filterSummary === -1 ? null : (filterSummary >>> 8) & 255,
+    cdefStrength: filterSummary === -1 ? null : (filterSummary >>> 16) & 255,
     miRow: (detailFlags & BLOCK_DETAIL_MI_COORDINATES) !== 0 ? miRow : null,
     miColumn: (detailFlags & BLOCK_DETAIL_MI_COORDINATES) !== 0 ? miColumn : null,
     compoundType: (detailFlags & BLOCK_DETAIL_COMPOUND_TYPE) !== 0
-      ? `COMPOUND_${compoundType}` : null,
+      ? COMPOUND_TYPES[compoundType] ?? `COMPOUND_${compoundType}` : null,
     quantDelta: (detailFlags & BLOCK_DETAIL_QUANT_DELTA) !== 0 ? quantDelta : null,
   };
 }

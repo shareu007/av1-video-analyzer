@@ -1276,6 +1276,7 @@ export async function decodeFrameThumbnails(
   {
     count = 60,
     width = 144,
+    totalFrames = null,
     ffmpegPath = "ffmpeg",
     timeoutMs = 15000,
     signal = null,
@@ -1285,14 +1286,19 @@ export async function decodeFrameThumbnails(
   if (!isMediaSource(input)) throw new TypeError("decodeFrameThumbnails expects a Buffer or file path");
   const boundedCount = Math.max(1, Math.min(MAX_THUMBNAIL_COUNT, Math.trunc(Number(count) || 1)));
   const boundedWidth = Math.max(48, Math.min(240, Math.trunc(Number(width) || 144)));
+  const sourceFrameCount = Number.isSafeInteger(totalFrames) && totalFrames > 0 ? totalFrames : null;
+  const outputCount = sourceFrameCount ? Math.min(boundedCount, sourceFrameCount) : boundedCount;
+  const sourceIndices = sourceFrameCount
+    ? Array.from({ length: outputCount }, (_, index) => outputCount === 1 ? 0 : Math.round(index * (sourceFrameCount - 1) / (outputCount - 1)))
+    : null;
   if (signal?.aborted) throw new Error("FFmpeg thumbnails cancelled");
   return withMediaInput(input, temporaryDirectory, (inputSpec, usePipe) => new Promise((resolve, reject) => {
     const args = [
       "-hide_banner", "-loglevel", "error", "-i", inputSpec,
       "-map", "0:V:0",
-      "-vf", `scale=${boundedWidth}:-2:flags=fast_bilinear`,
+      "-vf", `${sourceIndices ? `select=${sourceIndices.map((index) => `eq(n\\,${index})`).join("+")},` : ""}scale=${boundedWidth}:-2:flags=fast_bilinear`,
       "-fps_mode", "passthrough",
-      "-frames:v", String(boundedCount),
+      "-frames:v", String(outputCount),
       "-q:v", "6",
       "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
     ];
@@ -1346,7 +1352,8 @@ export async function decodeFrameThumbnails(
       const frames = splitMjpegFrames(Buffer.concat(chunks, totalBytes));
       finish(null, {
         thumbnails: frames.map((jpeg, index) => ({
-          index,
+          index: sourceIndices?.[index] ?? index,
+          sourceOutputIndex: sourceIndices?.[index] ?? index,
           dataUrl: `data:image/jpeg;base64,${jpeg.toString("base64")}`,
         })),
       });
@@ -1557,6 +1564,12 @@ export function createGuiServer({
             : { enabled: true, implementation: "ova-native-inspection-worker-v2", isolatedProcess: true },
           blockInspectionCodecs: {
             av1: nativeInspectionWorker !== null,
+            h264: h264Inspector !== null || ffBlockInspector !== null || Boolean(ffmpegPath),
+            hevc: hevcInspector !== null,
+            vp9: vp9Inspector !== null,
+          },
+          onDemandBlockInspectionCodecs: {
+            av1: false,
             h264: h264Inspector !== null || ffBlockInspector !== null || Boolean(ffmpegPath),
             hevc: hevcInspector !== null,
             vp9: vp9Inspector !== null,
@@ -2502,10 +2515,11 @@ export function createGuiServer({
         const input = await resolveMediaRequestInput(request, url);
         const count = Number(url.searchParams.get("count") ?? 60);
         const width = Number(url.searchParams.get("width") ?? 144);
+        const totalFrames = Number(url.searchParams.get("totalFrames") ?? 0) || null;
         const thumbnails = await mediaGate.run(() => withClientAbort(request, response, async (controller) => {
           try {
             return await decodeFrameThumbnails(input, {
-              count, width, ffmpegPath, signal: controller.signal, temporaryDirectory,
+              count, width, totalFrames, ffmpegPath, signal: controller.signal, temporaryDirectory,
             });
           } catch (error) {
             throw wrapMediaToolError(error, "frame thumbnail decoding failed");

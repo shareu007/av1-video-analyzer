@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { REFERENCE_NAMES, namedReferenceBindings, buildReferenceStateIndex, blockPredictionSources, timelineReferenceArcs, pictureLabel, currentPictureDescription, samePacketReference, referenceBlockUsage } from "../public/reference-state.js";
+import { REFERENCE_NAMES, namedReferenceBindings, codecReferenceBindings, buildReferenceStateIndex, blockPredictionSources, timelineReferenceArcs, pictureLabel, currentPictureDescription, samePacketReference, referenceBlockUsage, presentationOrderedFrames } from "../public/reference-state.js";
 import { blockAnnotationContent } from "../public/block-annotations.js";
 
 const obu = (obuId, frameId, summary) => ({ obuId, frameId, type: { code: 3 }, frameHeaderSummary: summary });
@@ -154,4 +154,84 @@ test("produces pixel MV regions, compound overlaps, safe rejection, and clamped 
   const arcs = timelineReferenceArcs(50, [{ x: -10 }, { x: 50 }, { x: 300 }], 100);
   assert.deepEqual(arcs.map((arc) => [arc.end, arc.outside]), [[10, true], [50, false], [90, true]]);
   assert.match(arcs[1].path, /C/);
+});
+
+test("maps H.264 decode-order packets to presentation-order previews", () => {
+  const pts = ["1980", "2980", "3980", "4980", "10980", "7980", "5980", "6980"];
+  const frames = pts.map((value, frameId) => ({
+    frameId, decodeIndex: frameId, pts: value, headerSummary: { showFrame: true },
+  }));
+  const report = {
+    source: { codec: "h264" }, frames,
+    obus: frames.map((frame) => obu(frame.frameId, frame.frameId, { showFrame: true })),
+  };
+  assert.deepEqual(
+    presentationOrderedFrames(frames, "h264").map((frame) => frame.frameId),
+    [0, 1, 2, 3, 6, 7, 5, 4],
+  );
+  const states = buildReferenceStateIndex(report);
+  assert.equal(states.get(4).picture.previewIndex, 7);
+  assert.equal(states.get(5).picture.previewIndex, 6);
+  assert.equal(states.get(6).picture.previewIndex, 4);
+  assert.equal(states.get(7).picture.previewIndex, 5);
+  assert.equal(presentationOrderedFrames(frames, "av1"), null);
+  assert.equal(presentationOrderedFrames([{ ...frames[0], pts: null }], "h264"), null);
+  const pocFrames = [0, 16, 8, 4, 2, 1].map((picOrderCnt, frameId) => ({
+    frameId, decodeIndex: frameId, pts: null, headerSummary: { showFrame: true, picOrderCnt },
+  }));
+  assert.deepEqual(presentationOrderedFrames(pocFrames, "hevc").map((frame) => frame.frameId), [0, 5, 4, 3, 2, 1]);
+});
+
+test("VP9 exposes LAST/GOLDEN/ALTREF bindings with protocol-specific directions", () => {
+  const report = {
+    source: { codec: "vp9" },
+    frames: [0, 1, 2].map((frameId) => ({ frameId, decodeIndex: frameId })),
+    obus: [
+      obu(0, 0, { ...key(0, 0).frameHeaderSummary, referenceSlotIndices: [], referenceFrameIds: [] }),
+      obu(1, 1, { frameTypeName: "INTER_FRAME", showFrame: 1, refreshFrameFlags: 2,
+        referenceSlotIndices: [0], referenceFrameIds: [0], refFrameSignBias: [0] }),
+      obu(2, 2, { frameTypeName: "INTER_FRAME", showFrame: 1, refreshFrameFlags: 0,
+        referenceSlotIndices: [0, 1, null], referenceFrameIds: [0, 1, null], refFrameSignBias: [0, 1, 1] }),
+    ],
+  };
+  report.obus[1].frameHeaderSummary.referenceSlotIndices = [0, null, null];
+  report.obus[1].frameHeaderSummary.referenceFrameIds = [0, null, null];
+  report.obus[1].frameHeaderSummary.refFrameSignBias = [0, 0, 0];
+  const states = buildReferenceStateIndex(report);
+  const bindings = codecReferenceBindings(states.get(2), "vp9");
+  assert.deepEqual(bindings.map(({ name, direction, frameId }) => [name, direction, frameId]), [
+    ["LAST_FRAME", "forward", 0], ["GOLDEN_FRAME", "backward", 1], ["ALTREF_FRAME", "backward", null],
+  ]);
+});
+
+test("H.264 explicit DPB snapshots resolve L0/L1 pictures and preserve POC metadata", () => {
+  const summaries = [
+    { frameTypeName: "IDR", showFrame: true, dpbSlotCount: 2, dpbBefore: [null, null],
+      dpbAfter: [{ frameId: 0, poc: 0, referenceType: "short-term" }, null],
+      referenceListNames: [], referenceFrameIds: [], referenceSlotIndices: [] },
+    { frameTypeName: "B", showFrame: true, dpbSlotCount: 2,
+      dpbBefore: [{ frameId: 0, poc: 0, referenceType: "short-term" }, null],
+      dpbAfter: [{ frameId: 0, poc: 0, referenceType: "short-term" }, null],
+      referenceListNames: ["L0[0]", "L1[0]"], referenceFrameIds: [0, 0], referenceSlotIndices: [0, 0] },
+  ];
+  const report = {
+    source: { codec: "h264" },
+    frames: summaries.map((headerSummary, frameId) => ({ frameId, decodeIndex: frameId, pts: frameId, headerSummary })),
+    obus: summaries.map((summary, frameId) => obu(frameId, frameId, summary)),
+  };
+  const state = buildReferenceStateIndex(report).get(1);
+  const bindings = codecReferenceBindings(state, "h264");
+  assert.deepEqual(bindings.map(({ name, direction, frameId }) => [name, direction, frameId]), [
+    ["L0[0]", "forward", 0], ["L1[0]", "backward", 0],
+  ]);
+  assert.equal(state.before[0].dpb.poc, 0);
+  assert.equal(state.after[0].frameId, 0);
+});
+
+test("H.264 block usage counts L0/L1 lists without inventing per-picture counts", () => {
+  assert.deepEqual(referenceBlockUsage([
+    { mode: "inter", refs: [0] }, { mode: "inter", refs: [0, 1] }, { mode: "intra" },
+  ], "h264"), {
+    counts: Array(8).fill(0), listCounts: [2, 1], totalBlocks: 3, interBlocks: 2, unknownBlocks: 0,
+  });
 });

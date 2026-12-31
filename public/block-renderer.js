@@ -74,9 +74,9 @@ void main() {
   float magnitude = max(length(delta), 0.0001);
   vec2 direction = delta / magnitude;
   vec2 normal = vec2(-direction.y, direction.x);
-  float thickness = 1.25 * u_css_pixel;
-  float arrow_length = clamp(magnitude * 0.30, 4.0 * u_css_pixel, 10.0 * u_css_pixel);
-  float arrow_width = arrow_length * 0.58;
+  float thickness = u_css_pixel;
+  float arrow_length = clamp(magnitude * 0.30, 2.0 * u_css_pixel, 8.0 * u_css_pixel);
+  float arrow_width = min(arrow_length * 0.50, 3.5 * u_css_pixel);
   vec2 shaft_end = end - direction * arrow_length * 0.45;
   vec2 vertices[9] = vec2[9](
     start - normal * thickness, start + normal * thickness, shaft_end - normal * thickness,
@@ -370,6 +370,7 @@ export class CanvasBlockOverlayRenderer {
         component: options.motionVectorComponent, scale: options.motionVectorScale,
         minimumMagnitudePixels: options.motionVectorMinimumMagnitude,
         opacity: options.motionVectorOpacity, selectedBlockId: options.selectedBlockId,
+        minimumSpacing: 10 * pixel,
       });
       for (let i = 0; i < data.count; i += 1) {
         const [x, y, endX, endY] = data.vectors.subarray(i * 4, i * 4 + 4);
@@ -452,6 +453,7 @@ export function buildMotionVectorInstanceData(blocks, {
   minimumMagnitudePixels = 0,
   opacity = 0.85,
   selectedBlockId = null,
+  minimumSpacing = 0,
 } = {}) {
   const maximumCount = blocks.length * 2;
   const vectors = new Float32Array(maximumCount * 4);
@@ -460,6 +462,7 @@ export function buildMotionVectorInstanceData(blocks, {
   const safeMinimum = Number.isFinite(minimumMagnitudePixels) && minimumMagnitudePixels >= 0
     ? minimumMagnitudePixels : 0;
   const safeOpacity = Math.min(1, Math.max(0, Number.isFinite(opacity) ? opacity : 0.85));
+  const occupied = new Set();
   let count = 0;
   for (const block of blocks) {
     for (let index = 0; index < (block.mv?.length ?? 0); index += 1) {
@@ -470,6 +473,9 @@ export function buildMotionVectorInstanceData(blocks, {
       const offset = count * 4;
       const startX = block.x + block.width / 2;
       const startY = block.y + block.height / 2;
+      const spacingKey = minimumSpacing > 0 ? `${Math.floor(startX / minimumSpacing)}:${Math.floor(startY / minimumSpacing)}` : null;
+      if (spacingKey && block.blockId !== selectedBlockId && occupied.has(spacingKey)) continue;
+      if (spacingKey) occupied.add(spacingKey);
       vectors[offset] = startX;
       vectors[offset + 1] = startY;
       vectors[offset + 2] = startX + vector.x * safeScale;
@@ -605,20 +611,21 @@ export class BlockOverlayRenderer {
     gl.bufferData(gl.ARRAY_BUFFER, colors, gl.DYNAMIC_DRAW);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, blocks.length);
     if (showMotionVectors && layer !== "none") {
+      const cssPixel = Math.max(
+        this.width / Math.max(bounds.width, 1),
+        this.height / Math.max(bounds.height, 1),
+      );
       const vectors = buildMotionVectorInstanceData(blocks, {
         component: motionVectorComponent,
         scale: motionVectorScale,
         minimumMagnitudePixels: motionVectorMinimumMagnitude,
         opacity: motionVectorOpacity,
         selectedBlockId,
+        minimumSpacing: 10 * cssPixel,
       });
       if (vectors.count > 0) {
         gl.useProgram(this.vectorProgram);
         gl.uniform2f(gl.getUniformLocation(this.vectorProgram, "u_resolution"), this.width, this.height);
-        const cssPixel = Math.max(
-          this.width / Math.max(bounds.width, 1),
-          this.height / Math.max(bounds.height, 1),
-        );
         gl.uniform1f(gl.getUniformLocation(this.vectorProgram, "u_css_pixel"), cssPixel);
         gl.bindVertexArray(this.vectorVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.vectorBuffer);

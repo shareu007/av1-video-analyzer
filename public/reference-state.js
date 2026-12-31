@@ -9,9 +9,13 @@ export function referenceDirection(reference) {
   return !Number.isInteger(reference) || reference < 1 || reference > 7 ? null : reference <= 4 ? "forward" : "backward";
 }
 
+function bindingDirection(binding) {
+  return binding?.direction ?? referenceDirection(binding?.reference);
+}
+
 export function referenceUsageTone(bindings, usage) {
-  const directions = new Set((bindings ?? []).filter((entry) => usage?.counts[entry.reference] > 0)
-    .map((entry) => referenceDirection(entry.reference)).filter(Boolean));
+  const directions = new Set((bindings ?? []).filter((entry) => usage?.counts?.[entry.reference] > 0)
+    .map(bindingDirection).filter(Boolean));
   return directions.size > 1 ? "mixed" : [...directions][0] ?? null;
 }
 
@@ -21,13 +25,16 @@ export function referenceTimelineTargets(targets, referenceState, usage) {
   const display = Boolean(referenceState?.summary?.showExistingFrame);
   return targets.flatMap((target) => {
     const bindings = (referenceState?.bindings ?? []).filter((entry) => entry.frameId === target.frameId);
-    const groups = display ? ["display"] : [...new Set(bindings.map((entry) => referenceDirection(entry.reference) ?? "unknown"))];
+    const groups = display ? ["display"] : [...new Set(bindings.map((entry) => bindingDirection(entry) ?? "unknown"))];
     if (!groups.length) groups.push("unknown");
     return groups.map((direction) => {
-      const entries = display ? bindings : bindings.filter((entry) => (referenceDirection(entry.reference) ?? "unknown") === direction);
+      const entries = display ? bindings : bindings.filter((entry) => (bindingDirection(entry) ?? "unknown") === direction);
+      const listOnly = entries.some((entry) => entry.reference == null) && Boolean(usage?.listCounts);
+      const listUsed = listOnly && Boolean(usage.listCounts[direction === "backward" ? 1 : 0]);
       return { ...target, direction, bindings: entries,
-        used: display || entries.some((entry) => usage?.counts[entry.reference] > 0),
-        verified: Boolean(usage && !usage.unknownBlocks && entries.length && entries.every((entry) => referenceDirection(entry.reference))),
+        used: display || (!listOnly && entries.some((entry) => usage?.counts?.[entry.reference] > 0)),
+        listUsed,
+        verified: Boolean(usage && !usage.unknownBlocks && entries.length && !listOnly && entries.every(bindingDirection)),
       };
     });
   });
@@ -55,16 +62,68 @@ export function namedReferenceBindings(referenceState) {
   });
 }
 
+export function codecReferenceBindings(referenceState, codec = referenceState?.codec ?? "av1") {
+  if (codec === "av1") return namedReferenceBindings(referenceState);
+  const summary = referenceState?.summary;
+  const inactive = summary?.showExistingFrame
+    || ["KEY_FRAME", "INTRA_ONLY_FRAME", "IDR", "I", "CRA", "BLA", "IRAP"].includes(summary?.frameTypeName);
+  if (codec === "vp9") {
+    return [
+      { reference: 1, name: "LAST_FRAME" },
+      { reference: 4, name: "GOLDEN_FRAME" },
+      { reference: 7, name: "ALTREF_FRAME" },
+    ].map((entry) => {
+      const binding = !inactive && referenceState?.bindings?.find((candidate) => candidate.reference === entry.reference);
+      const mapped = Number.isInteger(binding?.slot) && binding.slot >= 0 && binding.slot < 8;
+      return { ...entry, direction: binding?.direction ?? (entry.reference === 7 ? "backward" : "forward"),
+        slot: mapped ? binding.slot : null, picture: mapped ? binding.picture ?? null : null,
+        frameId: mapped ? binding.frameId ?? null : null,
+        status: inactive ? "not-applicable" : mapped ? "mapped" : "unavailable" };
+    });
+  }
+  if (inactive) return [];
+  return (referenceState?.bindings ?? []).map((binding, index) => ({
+    reference: null,
+    name: binding.listName ?? summary?.referenceListNames?.[index] ?? `Reference ${index}`,
+    direction: binding.direction ?? "unknown",
+    slot: Number.isInteger(binding.slot) ? binding.slot : null,
+    picture: binding.picture ?? null,
+    frameId: binding.frameId ?? null,
+    status: Number.isInteger(binding.slot) && binding.picture ? "mapped" : "unavailable",
+  }));
+}
+
 // Replay coded headers, including hidden pictures in a container packet. A
 // picture is identified by its OBU, not just its container frame ID.
 export function buildReferenceStateIndex(report) {
   return buildPictureStateIndex(report).frames;
 }
 
+export function presentationOrderedFrames(frames, codec) {
+  if (!["h264", "hevc"].includes(codec)) return null;
+  const displayed = (frames ?? []).filter((frame) => frame?.headerSummary?.showFrame !== false);
+  const hasTimestamps = displayed.every((frame) => frame.pts !== null && frame.pts !== undefined && frame.pts !== ""
+    && Number.isFinite(Number(frame.pts)));
+  const hasPictureOrder = displayed.every((frame) => Number.isFinite(frame.headerSummary?.picOrderCnt));
+  if (!hasTimestamps && !hasPictureOrder) return null;
+  return displayed.slice().sort((left, right) => (
+    (hasTimestamps
+      ? Number(left.pts) - Number(right.pts)
+      : left.headerSummary.picOrderCnt - right.headerSummary.picOrderCnt)
+    || (left.decodeIndex ?? left.frameId) - (right.decodeIndex ?? right.frameId)
+  ));
+}
+
 export function buildPictureStateIndex(report) {
   const codec = detectReportCodec(report);
   const isAv1 = codec === "av1";
-  const slots = Array(8).fill(null), states = new Map(), obus = new Map();
+  const presentationIndices = new Map(
+    (presentationOrderedFrames(report.frames, codec) ?? [])
+      .map((frame, index) => [frame.frameId, index]),
+  );
+  let slots = Array(8).fill(null);
+  const states = new Map(), obus = new Map(), picturesByFrame = new Map();
+  const framesById = new Map((report.frames ?? []).map((frame) => [frame.frameId, frame]));
   let previewIndex = 0;
   const packetPictures = new Map();
   const headers = isAv1
@@ -75,48 +134,71 @@ export function buildPictureStateIndex(report) {
     const summary = obu.frameHeaderSummary;
     if (!summary) {
       slots.fill(null);
-      // An unparsed coded header may or may not emit a displayed picture.
-      // Subsequent output ordinals cannot safely be inferred from packet IDs.
       if (obu.obuId != null) previewIndex = null;
-      const unknown = { frameId: obu.frameId, obuId: obu.obuId, summary: {}, before: slots.slice(), after: slots.slice(), bindings: [], picture: null };
+      const unknown = { frameId: obu.frameId, obuId: obu.obuId, codec, summary: {}, before: slots.slice(), after: slots.slice(), bindings: [], picture: null };
       states.set(obu.frameId, unknown);
       if (obu.obuId != null) obus.set(obu.obuId, unknown);
       continue;
     }
-    for (const slot of summary.invalidatedReferenceSlots ?? []) if (slot >= 0 && slot < 8) slots[slot] = null;
-    const before = slots.slice();
+    const explicitDpb = Array.isArray(summary.dpbBefore) && Array.isArray(summary.dpbAfter);
+    const slotCount = explicitDpb ? Math.max(summary.dpbSlotCount ?? 0, summary.dpbBefore.length, summary.dpbAfter.length, 1) : 8;
+    if (slots.length !== slotCount) slots = Array(slotCount).fill(null);
+    const resolveDpbEntry = (entry) => {
+      if (!entry || !Number.isInteger(entry.frameId)) return null;
+      const picture = picturesByFrame.get(entry.frameId);
+      if (picture) return { ...picture, dpb: entry };
+      const frame = framesById.get(entry.frameId);
+      return { frameId: entry.frameId, obuId: null, summary: frame?.headerSummary ?? {}, hidden: false,
+        previewFrameId: frame ? entry.frameId : null, previewIndex: null, dpb: entry };
+    };
+    let before;
+    if (explicitDpb) before = summary.dpbBefore.map(resolveDpbEntry);
+    else {
+      for (const slot of summary.invalidatedReferenceSlots ?? []) if (slot >= 0 && slot < 8) slots[slot] = null;
+      before = slots.slice();
+    }
     const ids = summary.referenceFrameIds ?? [], indices = summary.referenceSlotIndices ?? [];
     const vp9RefMap = [1, 4, 7];
-    const bindings = indices.map((slot, index) => ({
-      reference: summary.showExistingFrame
+    const bindings = indices.map((slot, index) => {
+      const reference = summary.showExistingFrame
         ? null
-        : indices.length === 7
+        : isAv1 && indices.length === 7
           ? index + 1
           : codec === "vp9" && indices.length === 3
             ? vp9RefMap[index]
-            : null,
-      slot, frameId: ids[index] ?? null,
-      picture: before[slot]?.frameId === ids[index] ? before[slot] : null,
-    }));
+            : null;
+      const listName = summary.referenceListNames?.[index] ?? null;
+      return {
+        reference,
+        slot, frameId: ids[index] ?? null,
+        picture: before[slot]?.frameId === ids[index] ? before[slot] : null,
+        listName,
+        direction: listName?.startsWith("L1") || (codec === "vp9" && summary.refFrameSignBias?.[index] === 1) ? "backward"
+          : listName?.startsWith("L0") || codec === "vp9" ? "forward" : referenceDirection(reference),
+      };
+    });
     if (!packetPictures.has(obu.frameId)) packetPictures.set(obu.frameId, []);
     const pictures = packetPictures.get(obu.frameId);
-    const displayPreviewIndex = (summary.showFrame || summary.showExistingFrame) ? previewIndex : null;
+    const displayPreviewIndex = (summary.showFrame || summary.showExistingFrame)
+      ? presentationIndices.get(obu.frameId) ?? previewIndex
+      : null;
     const picture = summary.showExistingFrame ? before[summary.frameToShowMapIdx] ?? null
-      : { frameId: obu.frameId, obuId: obu.obuId, summary, hidden: !summary.showFrame, previewFrameId: summary.showFrame ? obu.frameId : null, previewIndex: summary.showFrame ? previewIndex : null };
+      : { frameId: obu.frameId, obuId: obu.obuId, summary, hidden: !summary.showFrame, previewFrameId: summary.showFrame ? obu.frameId : null, previewIndex: summary.showFrame ? displayPreviewIndex : null };
     if (picture && !summary.showExistingFrame) {
       if (picture.hidden) picture.hiddenIndex = pictures.filter((entry) => entry.hidden).length + 1;
       pictures.push(picture);
+      if (!picturesByFrame.has(obu.frameId) || summary.showFrame) picturesByFrame.set(obu.frameId, picture);
     }
-    // A hidden picture may later become viewable via show_existing_frame.
     if (picture && summary.showExistingFrame && picture.previewFrameId == null) {
       picture.previewFrameId = obu.frameId;
-      picture.previewIndex = previewIndex;
+      picture.previewIndex = displayPreviewIndex;
     }
     if (previewIndex !== null && (summary.showFrame || summary.showExistingFrame)) previewIndex++;
-    if (Number.isInteger(summary.refreshFrameFlags)) {
+    if (explicitDpb) slots = summary.dpbAfter.map(resolveDpbEntry);
+    else if (Number.isInteger(summary.refreshFrameFlags)) {
       for (let slot = 0; slot < 8; slot++) if (summary.refreshFrameFlags & (1 << slot)) slots[slot] = picture;
-    } else slots.fill(null); // Never claim stale state after an incomplete header.
-    const state = { frameId: obu.frameId, obuId: obu.obuId, summary, before, after: slots.slice(), bindings, picture, displayPreviewIndex, packetPictures: pictures };
+    } else slots.fill(null);
+    const state = { frameId: obu.frameId, obuId: obu.obuId, codec, summary, before, after: slots.slice(), bindings, picture, displayPreviewIndex, packetPictures: pictures };
     if (obu.obuId != null) obus.set(obu.obuId, state);
     if (!states.has(obu.frameId) || summary.showFrame || summary.showExistingFrame) states.set(obu.frameId, state);
   }
@@ -163,21 +245,28 @@ export function samePacketReference(picture, referenceState) {
 
 // Header reference choices need not all be used by blocks. Count each luma
 // block once per reference, including both predictors for compound blocks.
-export function referenceBlockUsage(blocks) {
+export function referenceBlockUsage(blocks, codec = "av1") {
   const luma = blocks?.filter((block) => (block.plane ?? 0) === 0) ?? [];
   if (!luma.length) return null;
   const counts = Array(8).fill(0);
+  const listCounts = ["h264", "hevc"].includes(codec) ? [0, 0] : null;
   let unknownBlocks = 0, interBlocks = 0;
   for (const block of luma) {
     if (block.intraMode != null || block.mode === "intra") continue;
-    if (block.interMode == null && block.mode !== "inter") { unknownBlocks++; continue; }
+    if (block.interMode == null && block.mode !== "inter" && block.mode !== "skip") { unknownBlocks++; continue; }
     interBlocks++;
     const signalled = [...new Set(block.refs ?? [])];
+    if (listCounts) {
+      const lists = signalled.filter((ref) => ref === 0 || ref === 1);
+      if (!lists.length || lists.length !== signalled.length) unknownBlocks++;
+      for (const list of lists) listCounts[list]++;
+      continue;
+    }
     const refs = signalled.filter((ref) => Number.isInteger(ref) && ref >= 1 && ref <= 7);
     if (!refs.length || refs.length !== signalled.length) unknownBlocks++;
     for (const ref of refs) counts[ref]++;
   }
-  return { counts, totalBlocks: luma.length, interBlocks, unknownBlocks };
+  return { counts, ...(listCounts ? { listCounts } : {}), totalBlocks: luma.length, interBlocks, unknownBlocks };
 }
 
 export function blockPredictionSources(block, referenceState, overlay) {

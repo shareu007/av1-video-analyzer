@@ -434,8 +434,8 @@ export function parseVp9UncompressedHeader(
   let loopFilterLevel = null;
   let loopFilterSharpness = null;
   let loopFilterDeltaEnabled = false;
-  let loopFilterRefDeltas = null;
-  let loopFilterModeDeltas = null;
+  let loopFilterRefDeltas = [...(context?.loopFilterRefDeltas ?? [1, 0, -1, -1])];
+  let loopFilterModeDeltas = [...(context?.loopFilterModeDeltas ?? [0, 0])];
 
   let baseQIdx = null;
   let deltaQYDc = 0;
@@ -839,17 +839,19 @@ export function parseVp9UncompressedHeader(
     loopFilterLevel = readU("vp9_loop_filter.loop_filter_level", 6);
     loopFilterSharpness = readU("vp9_loop_filter.loop_filter_sharpness", 3);
     loopFilterDeltaEnabled = readU("vp9_loop_filter.loop_filter_delta_enabled", 1) === 1;
+    if (frameTypeName === "KEY_FRAME") {
+      loopFilterRefDeltas = [1, 0, -1, -1];
+      loopFilterModeDeltas = [0, 0];
+    }
     if (loopFilterDeltaEnabled) {
       const deltaUpdate = readU("vp9_loop_filter.loop_filter_delta_update", 1);
       if (deltaUpdate === 1) {
-        loopFilterRefDeltas = Array(4).fill(null);
         for (let i = 0; i < 4; i += 1) {
           const updateRef = readU(`vp9_loop_filter.update_ref_delta[${i}]`, 1);
           if (updateRef === 1) {
             loopFilterRefDeltas[i] = readSigned(`vp9_loop_filter.loop_filter_ref_deltas[${i}]`, 6);
           }
         }
-        loopFilterModeDeltas = Array(2).fill(null);
         for (let i = 0; i < 2; i += 1) {
           const updateMode = readU(`vp9_loop_filter.update_mode_delta[${i}]`, 1);
           if (updateMode === 1) {
@@ -1216,6 +1218,8 @@ function processVp9Packet({
         anyKeyframe = true;
       }
       if (parsed.status === "complete") {
+        state.context.loopFilterRefDeltas = [...parsed.summary.loopFilterRefDeltas];
+        state.context.loopFilterModeDeltas = [...parsed.summary.loopFilterModeDeltas];
         if (parsed.summary.frameTypeName === "KEY_FRAME" || parsed.summary.frameTypeName === "INTRA_ONLY_FRAME") {
           state.context.lastColorConfig = {
             bitDepth: parsed.summary.bitDepth,
@@ -1242,9 +1246,7 @@ function processVp9Packet({
   if (chosenSummary) {
     frame.headerSummary = chosenSummary;
   }
-  if (anyKeyframe) {
-    frame.keyframe = true;
-  }
+  frame.keyframe = anyKeyframe;
 }
 
 function readMatroskaVint(buffer, offset, { signed = false } = {}) {

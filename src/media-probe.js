@@ -50,7 +50,7 @@ async function runPacketProbe(
     return await new Promise((resolve, reject) => {
       const args = [
         "-v", "error", "-select_streams", "v",
-        "-show_entries", "stream=index,codec_name,width,height,time_base:stream_disposition=attached_pic:packet=stream_index,pts,dts,duration,pos,size,flags",
+        "-show_entries", "stream=index,codec_name,width,height,time_base:stream_disposition=attached_pic:packet=stream_index,pts,dts,duration,pos,size,flags:packet_side_data=side_data_type,side_data_size",
         "-of", "json", inputSpec,
       ];
       const child = spawn(ffprobePath, args, {

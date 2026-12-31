@@ -71,9 +71,10 @@ try {
       overlay: blockOverlay,
     })
     : null;
+  const embedBlockOverlay = blockOverlay && (!storedBlockOverlay || blockInspection.blockCount <= 50_000);
   parentPort.postMessage({
     ok: true,
-    json: stringifyReport(blockOverlay ? { ...report, blockOverlay } : report),
+    json: stringifyReport(embedBlockOverlay ? { ...report, blockOverlay } : report),
     snapshot: snapshot ? {
       snapshotId: snapshot.snapshotId,
       created: snapshot.created,

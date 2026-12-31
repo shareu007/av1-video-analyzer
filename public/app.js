@@ -24,8 +24,8 @@ import { computeTileGridLayout, displayedFrameSummary, resolveTileSummary, sourc
 import { analysisModes } from "./analysis-modes.js";
 import { attachPreviewPan } from "./preview-pan.js";
 import { frameReferenceTargets } from "./frame-references.js";
-import { blockAnnotationContent, layoutBlockAnnotations, paintBlockAnnotationElements } from "./block-annotations.js";
-import { buildPictureStateIndex, blockPredictionSources, timelineReferenceArcs, pictureLabel, currentPictureDescription, samePacketReference, referenceBlockUsage, REFERENCE_NAMES, namedReferenceBindings, referenceUsageTone, referenceTimelineTargets } from "./reference-state.js";
+import { blockAnnotationContent, layoutBlockAnnotations, paintBlockAnnotationElements, predictionReferenceLabel } from "./block-annotations.js";
+import { buildPictureStateIndex, blockPredictionSources, timelineReferenceArcs, pictureLabel, currentPictureDescription, samePacketReference, referenceBlockUsage, REFERENCE_NAMES, codecReferenceBindings, referenceUsageTone, referenceTimelineTargets, presentationOrderedFrames } from "./reference-state.js";
 import { buildH264InspectorModel, computeH264SliceGridLayout, detectH264RateControl } from "./codecs/h264-view.js";
 import { buildHevcInspectorModel, computeHevcGridLayout, detectHevcRateControl } from "./codecs/hevc-view.js";
 import { buildVp9InspectorModel, computeVp9TileGridLayout, detectVp9RateControl } from "./codecs/vp9-view.js";
@@ -145,19 +145,21 @@ const state = {
   frameStats: new Map(),
   sessionBytesCache: new Map(),
   loadingWindows: new Set(),
+  mediaWindows: new Map(),
   blockStatisticsCache: new WeakMap(),
   referenceStateCache: new WeakMap(),
   referenceStateOpen: false,
   overlay: null,
   blockOverlaySnapshotId: null,
   blockOverlayStore: null,
+  storedBlockFrames: new Map(),
   headerTrace: null,
   comparison: null,
   comparisonMetrics: new Map(),
   comparisonPreviews: new Map(),
   controllers: new Map(),
   overlayLayer: "partition",
-  analysisMode: "coding-flow",
+  analysisMode: "yuv",
   previewView: {},
   showBlockBorders: true,
   blockLabels: "auto",
@@ -167,15 +169,15 @@ const state = {
   blockAnimationFrame: null,
   blockVisibilityFilter: "all",
   showMotionVectors: false,
-  motionVectorComponent: "all",
-  motionVectorScale: 4,
-  motionVectorMinimumMagnitude: 0,
-  motionVectorOpacity: 0.85,
+  motionVectorComponent: "primary",
+  motionVectorScale: 1,
+  motionVectorMinimumMagnitude: 1,
+  motionVectorOpacity: 0.55,
   frameChartMetric: "size",
   frameTableFilters: { ...DEFAULT_FRAME_TABLE_FILTERS },
   frameTableSort: { key: "frameId", direction: "ascending" },
   frameTablePage: 0,
-  overlayOpacity: 0.42,
+  overlayOpacity: 0.55,
   selectedBlock: null,
   blockRenderer: null,
   cacheGcPlan: null,
@@ -316,6 +318,9 @@ function applyDataStyles(root) {
   }
   for (const el of root.querySelectorAll("[data-css-mv-color]")) {
     el.style?.setProperty?.("--mv-color", el.dataset.cssMvColor);
+  }
+  for (const el of root.querySelectorAll("[data-css-color]")) {
+    el.style?.setProperty?.("--legend-color", el.dataset.cssColor);
   }
   for (const el of root.querySelectorAll("[data-css-thumb]")) {
     el.style?.setProperty?.("--thumb", `url("${el.dataset.cssThumb}")`);
@@ -1127,7 +1132,16 @@ function frameMediaLocation(frameId) {
   const frame = state.report?.frames?.find((candidate) => candidate.frameId === frameId) ?? null;
   const windowId = frame?.windowId ?? null;
   const localFrameIndex = Number.isInteger(frame?.localFrameIndex) ? frame.localFrameIndex : null;
-  return { frame, windowId, localFrameIndex };
+  const windowFrames = windowId
+    ? state.mediaWindows.get(windowId)
+      ?? state.report.frames.filter((candidate) => candidate.windowId === windowId && candidate.windowLoaded !== false)
+    : [];
+  const presentationFrames = presentationOrderedFrames(windowFrames, reportCodec());
+  const presentationIndex = presentationFrames
+    ? presentationFrames.findIndex((candidate) => candidate.frameId === frameId)
+    : -1;
+  const localPreviewIndex = presentationIndex >= 0 ? presentationIndex : localFrameIndex;
+  return { frame, windowId, localFrameIndex, localPreviewIndex };
 }
 
 function mediaFetchUrl(baseUrl, { windowId = null, source = null } = {}) {
@@ -1146,6 +1160,13 @@ function mergeSessionWindowPayload(payload) {
   const report = state.report;
   if (!report || !payload || !Array.isArray(payload.frames)) return;
   const { windowId, startFrame, frames: localFrames, obus: localObus = [], syntaxNodes: localNodes = [] } = payload;
+  state.mediaWindows.set(windowId, localFrames.map((frame, localFrameIndex) => ({
+    ...frame,
+    frameId: startFrame + localFrameIndex,
+    localFrameIndex,
+    windowId,
+    windowLoaded: true,
+  })));
 
   let nextObuId = 0;
   for (const obu of report.obus ?? []) {
@@ -1208,8 +1229,12 @@ function mergeSessionWindowPayload(payload) {
     targetFrame.headerSummary = localFrame.headerSummary ?? targetFrame.headerSummary;
     targetFrame.keyframe = Boolean(localFrame.keyframe);
     targetFrame.complete = localFrame.complete ?? true;
-    targetFrame.sampleRange = localFrame.sampleRange ?? targetFrame.sampleRange;
-    targetFrame.payloadRange = localFrame.payloadRange ?? targetFrame.payloadRange;
+    targetFrame.sourceRange ??= targetFrame.sampleRange ?? null;
+    targetFrame.sourcePayloadRange ??= targetFrame.payloadRange ?? null;
+    targetFrame.clipSampleRange = localFrame.sampleRange ?? null;
+    targetFrame.clipPayloadRange = localFrame.payloadRange ?? null;
+    targetFrame.sampleRange = targetFrame.sourceRange ?? localFrame.sampleRange ?? targetFrame.sampleRange;
+    targetFrame.payloadRange = targetFrame.sourcePayloadRange ?? localFrame.payloadRange ?? targetFrame.payloadRange;
     if (localFrame.superframe) targetFrame.superframe = localFrame.superframe;
     targetFrame.windowLoaded = true;
     targetFrame.windowId = windowId;
@@ -1232,16 +1257,20 @@ async function loadWindowThumbnails(windowId, startFrame, frameCount) {
   if (!state.mediaSessionId || !windowId || !(frameCount > 0)) return;
   const count = Math.min(frameCount, 40);
   try {
-    const response = await fetch(mediaFetchUrl(`/api/thumbnails?count=${count}&width=144`, { windowId }), {
+    const response = await fetch(mediaFetchUrl(`/api/thumbnails?count=${count}&width=144&totalFrames=${frameCount}`, { windowId }), {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: "",
     });
     if (!response.ok) return;
     const payload = await response.json();
+    const thumbnailFrames = presentationOrderedFrames(
+      state.mediaWindows.get(windowId) ?? state.report.frames.filter((frame) => frame.windowId === windowId),
+      reportCodec(),
+    );
     for (const item of payload?.thumbnails ?? []) {
       if (Number.isInteger(item?.index) && typeof item?.dataUrl === "string") {
-        state.thumbnails.set(startFrame + item.index, item.dataUrl);
+        state.thumbnails.set(thumbnailFrames?.[item.index]?.frameId ?? startFrame + item.index, item.dataUrl);
       }
     }
     applyTimelineThumbnails();
@@ -1318,9 +1347,11 @@ async function analyzeFile(file) {
     }
     state.previews.clear();
     state.dynamicBlocks.clear();
+    state.storedBlockFrames.clear();
     state.thumbnails.clear();
     state.sessionBytesCache.clear();
     state.loadingWindows.clear();
+    state.mediaWindows.clear();
     abortOperations("thumbnails", "block-inspect", "session-window", "session-bytes");
     state.previewView = {};
     state.previewZoom = "fit";
@@ -1743,7 +1774,7 @@ async function loadTimelineThumbnails() {
     ? Math.min(state.report.lazyWindow.loadedFrames ?? 30, 30)
     : Math.min(state.report.frames.length, 60);
   try {
-    const response = await fetch(mediaFetchUrl(`/api/thumbnails?count=${count}&width=144`, isLazy ? { windowId: "w0" } : {}), {
+    const response = await fetch(mediaFetchUrl(`/api/thumbnails?count=${count}&width=144${isLazy ? "" : `&totalFrames=${state.report.frames.length}`}`, isLazy ? { windowId: "w0" } : {}), {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: mediaFetchBody(),
@@ -1752,9 +1783,13 @@ async function loadTimelineThumbnails() {
     if (!response.ok || state.controllers.get("thumbnails") !== controller) return;
     const payload = await response.json();
     if (state.controllers.get("thumbnails") !== controller) return;
+    const thumbnailFrames = presentationOrderedFrames(
+      isLazy ? state.report.frames.filter((frame) => frame.windowId === "w0") : state.report.frames,
+      reportCodec(),
+    );
     for (const item of payload?.thumbnails ?? []) {
       if (Number.isInteger(item?.index) && typeof item?.dataUrl === "string") {
-        state.thumbnails.set(item.index, item.dataUrl);
+        state.thumbnails.set(thumbnailFrames?.[item.index]?.frameId ?? item.index, item.dataUrl);
       }
     }
     applyTimelineThumbnails();
@@ -1770,7 +1805,9 @@ function frameThumbnailUrl(frame) {
   const framePicture = pictureStateIndex()?.frames.get(frame.frameId)?.picture;
   const previewIndex = framePicture?.previewIndex ?? framePicture?.previewFrameId ?? frame.decodeIndex;
   if (previewIndex == null) return null;
-  if (state.thumbnails.has(previewIndex)) return state.thumbnails.get(previewIndex);
+  if (!["h264", "hevc"].includes(reportCodec()) && state.thumbnails.has(previewIndex)) {
+    return state.thumbnails.get(previewIndex);
+  }
   const previewCacheKey = framePicture?.obuId != null ? `picture:${framePicture.obuId}` : frame.frameId;
   const readyPreview = state.previews.get(previewCacheKey);
   if (readyPreview?.status === "ready") return readyPreview.url;
@@ -1793,6 +1830,7 @@ function applyTimelineThumbnails() {
 
 function renderTimeline() {
   const { report } = state;
+  const codec = reportCodec(report);
   state.timelineCleanup?.();
   elements.timeline.parentElement?.querySelector(".frame-reference-map")?.remove();
   updateFrameNavigation();
@@ -1804,13 +1842,15 @@ function renderTimeline() {
     (report.frameStatistics?.points ?? []).map((point) => [point.frameId, point]),
   );
   const pictureIndex = pictureStateIndex();
+  const presentationPositions = new Map((presentationOrderedFrames(report.frames, codec) ?? [])
+    .map((frame, index) => [frame.frameId, index]));
   const selectedIndex = Math.max(0, report.frames.findIndex(({ frameId }) => frameId === state.selectedFrameId));
   const windowStart = Math.max(0, Math.min(selectedIndex - 30, report.frames.length - 80));
   const selectedFrame = report.frames[selectedIndex];
   const referenceState = referenceStateFor(selectedFrame.frameId);
   const summary = referenceState?.summary ?? displayedFrameSummary(report, selectedFrame);
   const usage = !summary.showExistingFrame && overlaySupportsFeature("motion-vector")
-    ? referenceBlockUsage(selectedPictureOverlay(selectedFrame.frameId)?.blocks) : null;
+    ? referenceBlockUsage(selectedPictureOverlay(selectedFrame.frameId)?.blocks, codec) : null;
   const { targets, unresolvedSlots } = frameReferenceTargets(report, selectedFrame, summary);
   const visibleIds = new Set(report.frames.slice(windowStart, windowStart + 80).map((frame) => frame.frameId));
   for (const target of targets) visibleIds.add(target.frameId);
@@ -1832,7 +1872,7 @@ function renderTimeline() {
         ? "" : ` · ${formatBitrate(point.bitrateBitsPerSecond)}`;
       const thumb = frameThumbnailUrl(frame);
       const thumbAttr = thumb ? ` data-css-thumb="${escapeHtml(thumb)}"` : "";
-      return `<button type="button" class="frame-card ${thumb ? "has-thumb" : ""} ${active ? "active" : ""} ${targets.some((target) => target.frameId === frame.frameId) ? "is-reference" : ""} ${referenceTone ? `reference-${referenceTone}` : ""} ${hasDiagnostic ? "error" : ""} ${point?.keyframe ? "keyframe" : ""}" data-frame-id="${frame.frameId}" aria-pressed="${active}" tabindex="${active ? 0 : -1}"${thumbAttr} title="${escapeHtml(`Packet F${frame.decodeIndex} · PTS ${frame.timestamp}${timing} · ${relation}${bitrate}${packetPictures.length > 1 ? ` · ${packetPictures.length} coded pictures` : ""}${hasDiagnostic ? " · Issues found" : ""}`)}"><b>${frame.decodeIndex} · ${escapeHtml(frameType)}</b><span>${formatBytes(frame.declaredSize)}${picTag}${hasDiagnostic ? " · !" : ""}</span></button>`;
+      return `<button type="button" class="frame-card ${thumb ? "has-thumb" : ""} ${active ? "active" : ""} ${targets.some((target) => target.frameId === frame.frameId) ? "is-reference" : ""} ${referenceTone ? `reference-${referenceTone}` : ""} ${hasDiagnostic ? "error" : ""} ${point?.keyframe ? "keyframe" : ""}" data-frame-id="${frame.frameId}" aria-pressed="${active}" tabindex="${active ? 0 : -1}"${thumbAttr} title="${escapeHtml(`Packet F${frame.decodeIndex} · PTS ${frame.timestamp}${timing} · ${relation}${bitrate}${packetPictures.length > 1 ? ` · ${packetPictures.length} coded pictures` : ""}${hasDiagnostic ? " · Issues found" : ""}`)}"><b>D${frame.decodeIndex} · ${escapeHtml(frameType)}</b><span>${presentationPositions.has(frame.frameId) ? `P${presentationPositions.get(frame.frameId)} · ` : ""}${formatBytes(frame.declaredSize)}${picTag}${hasDiagnostic ? " · !" : ""}</span></button>`;
     })
     .join("")}</div><svg class="timeline-reference-arcs" preserveAspectRatio="none" aria-label="Reference candidate packets"></svg></div>`;
   applyDataStyles(elements.timeline);
@@ -1843,37 +1883,51 @@ function renderTimeline() {
   const referenceMap = document.createElement("div");
   referenceMap.className = "frame-reference-map";
   referenceMap.setAttribute("aria-label", "Selected frame reference relationships");
-  const namedBindings = namedReferenceBindings(referenceState);
+  const namedBindings = codecReferenceBindings(referenceState, codec);
+  const dpbSlotCount = referenceState?.summary?.dpbSlotCount ?? (codec === "av1" || codec === "vp9" ? 8 : 0);
+  const referenceTableTitle = codec === "av1" ? "Named references · 7 fixed entries"
+    : codec === "vp9" ? "Prediction references · LAST / GOLDEN / ALTREF"
+      : "Reference lists · active entries";
   const pictureLink = (picture, frameId) => {
     if (!picture) return frameId == null ? "Empty / unknown" : escapeHtml(pictureLabel(null, { frameId }));
     const label = escapeHtml(pictureLabel(picture, { compact: true }));
-    const description = `${pictureLabel(picture)} · Header OBU ${picture.obuId ?? "?"}${samePacketReference(picture, referenceState) ? " · same packet, different picture" : ""}`;
+    const dpbDescription = picture.dpb ? `${picture.dpb.poc != null ? ` · POC ${picture.dpb.poc}` : ""}${picture.dpb.referenceType ? ` · ${picture.dpb.referenceType}` : ""}` : "";
+    const description = `${pictureLabel(picture)} · Header ${codecUnitLabel(codec)} ${picture.obuId ?? "?"}${dpbDescription}${samePacketReference(picture, referenceState) ? " · same packet, different picture" : ""}`;
     const view = picture.previewFrameId == null ? `<span title="${escapeHtml(`${description} · Preview unavailable`)}">${label}</span>`
       : `<button class="dpb-picture-link" type="button" data-reference-frame="${picture.previewFrameId}" title="${escapeHtml(`${description} · View in F${picture.previewFrameId}`)}">${label}</button>`;
-    return `${view}<small>Header OBU ${picture.obuId ?? "?"}</small>`;
+    return `${view}<small>${picture.dpb?.poc != null ? `POC ${picture.dpb.poc} · ` : ""}${picture.dpb?.referenceType ? `${escapeHtml(picture.dpb.referenceType)} · ` : ""}Header ${codecUnitLabel(codec)} ${picture.obuId ?? "?"}</small>`;
   };
   const usageCell = (entry) => {
     if (!usage || entry.status !== "mapped") return "—";
+    if (usage.listCounts) {
+      const list = entry.direction === "backward" ? "L1" : "L0";
+      return `${usage.listCounts[entry.direction === "backward" ? 1 : 0]} ${list} blocks<small>Exact picture usage unavailable</small>`;
+    }
     const count = usage.counts[entry.reference] ?? 0;
     const value = usage.unknownBlocks ? count ? `≥${count}` : "?" : count ? String(count) : "0 · unused";
     return `${value}${count ? `<small class="reference-use-label">${entry.direction === "backward" ? "BWD" : "FWD"} · used</small>` : ""}`;
   };
   const usageNote = summary.showExistingFrame ? "Displays an already decoded picture; no new prediction blocks."
-    : usage ? `Usage: ${usage.interBlocks} inter / ${usage.totalBlocks} luma blocks. ${usage.unknownBlocks ? `${usage.unknownBlocks} blocks have unknown reference usage. ` : ""}Compound blocks count toward both references.`
-      : "Block usage unavailable.";
-  referenceMap.innerHTML = `<details class="reference-state-panel"${state.referenceStateOpen ? " open" : ""}><summary>Reference state · selected F${selectedFrame.decodeIndex}${unresolvedSlots.length ? ` · ${unresolvedSlots.length} unresolved` : ""}</summary>
-    <p class="reference-context">${escapeHtml(currentPictureDescription(referenceState))}</p>
-    <p class="reference-usage-legend"><span class="reference-forward" title="Forward reference group: LAST, LAST2, LAST3, GOLDEN">● FWD used</span><span class="reference-backward" title="Backward reference group: BWDREF, ALTREF2, ALTREF">● BWD used</span><span>Dashed outline = selected mapping, not block usage</span></p>
-    <div class="reference-tables"><section><h4>Named references · 7 fixed entries</h4><table><thead><tr><th>Reference name</th><th>Points to</th><th>Blocks</th></tr></thead><tbody>${namedBindings.map((entry) => `<tr data-named-reference="${entry.reference}" class="${usage?.counts[entry.reference] && entry.status === "mapped" ? `reference-used reference-${entry.direction}` : ""}"><td>${entry.status === "mapped" ? `<button class="reference-name" type="button" data-reference-binding="${entry.reference}" data-reference-slot="${entry.slot}" aria-pressed="false">${entry.name}</button>` : `<span class="reference-name">${entry.name}</span>`}<small>R${entry.reference}</small></td><td>${entry.slot == null ? entry.status === "not-applicable" ? "Not used" : "Unresolved" : `→ DPB[${entry.slot}]`}</td><td>${usageCell(entry)}</td></tr>`).join("")}</tbody></table></section>
-    <section><h4>DPB · 8 storage slots</h4><table><thead><tr><th>Slot</th><th>Before decode</th><th>After decode</th></tr></thead><tbody>${Array.from({ length: 8 }, (_, slot) => {
+    : usage?.listCounts ? `Prediction blocks: ${usage.listCounts[0]} L0 / ${usage.listCounts[1]} L1. L0/L1 arrows come from the slice reference lists; block-level counts do not identify one exact picture within each list.`
+      : usage ? `Usage: ${usage.interBlocks} inter / ${usage.totalBlocks} luma blocks. ${usage.unknownBlocks ? `${usage.unknownBlocks} blocks have unknown reference usage. ` : ""}Compound blocks count toward both references.`
+        : ["h264", "hevc"].includes(codec) ? "Arrows and DPB entries are resolved from slice headers and reference-picture-set state. Block-level usage is unavailable."
+          : "Block usage unavailable.";
+  const referenceLegend = ["h264", "hevc"].includes(codec)
+    ? `<span class="reference-forward">● L0 reference list</span><span class="reference-backward">● L1 reference list</span><span>Solid = confirmed block usage; dashed = header dependency</span>`
+    : `<span class="reference-forward" title="Forward reference group">● FWD used</span><span class="reference-backward" title="Backward reference group">● BWD used</span><span>Dashed outline = selected mapping, not block usage</span>`;
+  referenceMap.innerHTML = `<details class="reference-state-panel"${state.referenceStateOpen ? " open" : ""}><summary>References &amp; DPB · selected F${selectedFrame.decodeIndex}${unresolvedSlots.length ? ` · ${unresolvedSlots.length} unresolved` : ""}</summary>
+    <p class="reference-context">${escapeHtml(currentPictureDescription(referenceState))}${summary.picOrderCnt != null ? ` POC ${summary.picOrderCnt}.` : ""}</p>
+    <p class="reference-usage-legend">${referenceLegend}</p>
+    <div class="reference-tables"><section><h4>${escapeHtml(referenceTableTitle)}</h4><table><thead><tr><th>Reference</th><th>DPB mapping</th><th>Prediction</th></tr></thead><tbody>${namedBindings.length ? namedBindings.map((entry) => `<tr data-named-reference="${entry.reference ?? entry.name}" class="${usage?.counts?.[entry.reference] && entry.status === "mapped" ? `reference-used reference-${entry.direction}` : ""}"><td>${entry.status === "mapped" ? `<button class="reference-name" type="button" data-reference-binding="${entry.reference ?? entry.name}" data-reference-slot="${entry.slot}" aria-pressed="false">${entry.name}</button>` : `<span class="reference-name">${entry.name}</span>`}${entry.reference != null ? `<small>${predictionReferenceLabel(entry.reference, codec)}</small>` : ""}</td><td>${entry.slot == null ? entry.status === "not-applicable" ? "Not used" : "Unresolved" : `→ DPB[${entry.slot}]`}</td><td>${usageCell(entry)}</td></tr>`).join("") : `<tr><td colspan="3">No temporal reference for this intra / random-access picture.</td></tr>`}</tbody></table></section>
+    <section><h4>DPB · ${dpbSlotCount} storage slots</h4><table><thead><tr><th>Slot</th><th>Before decode</th><th>After decode</th></tr></thead><tbody>${Array.from({ length: dpbSlotCount }, (_, slot) => {
       const before = referenceState?.before?.[slot], after = referenceState?.after?.[slot];
       const refreshed = Number.isInteger(summary.refreshFrameFlags) && Boolean(summary.refreshFrameFlags & (1 << slot));
-      const unchanged = Number.isInteger(summary.refreshFrameFlags) && !refreshed && before && before === after;
+      const unchanged = !refreshed && before && after && before.frameId === after.frameId && before.dpb?.poc === after.dpb?.poc;
       const tone = referenceUsageTone(namedBindings.filter((entry) => entry.slot === slot), usage);
       const usedLabel = tone === "mixed" ? "FWD + BWD used" : tone === "backward" ? "BWD used" : "FWD used";
       return `<tr data-dpb-row="${slot}" class="${refreshed ? "dpb-refreshed" : ""} ${tone ? `reference-used reference-${tone}` : ""}"><td><button class="dpb-slot" type="button" data-dpb-slot="${slot}" aria-pressed="false">DPB[${slot}]</button>${tone ? `<small class="reference-use-label">${usedLabel}</small>` : ""}</td><td>${pictureLink(before, before?.frameId)}</td><td>${unchanged ? `<span class="dpb-unchanged">Unchanged</span>` : `${refreshed ? '<span class="dpb-refresh-label">↻ Updated</span>' : ""}${pictureLink(after, after?.frameId)}`}</td></tr>`;
     }).join("")}</tbody></table></section></div>
-    <output class="dpb-focus-readout" data-dpb-focus="" aria-live="polite">${summary.showExistingFrame ? "Display source · no new prediction" : "Select a named reference or DPB slot to inspect mapping."}</output>
+    <output class="dpb-focus-readout" data-dpb-focus="" aria-live="polite">${summary.showExistingFrame ? "Display source · no new prediction" : "Select a reference or DPB slot to inspect its picture mapping."}</output>
     <p class="reference-note">${escapeHtml(usageNote)}</p></details>`;
   elements.timeline.after(referenceMap);
   const referenceDetails = referenceMap.querySelector(".reference-state-panel");
@@ -1918,12 +1972,12 @@ function renderTimeline() {
     svg.setAttribute("viewBox", `0 0 ${bounds.width} 80`);
     svg.setAttribute("preserveAspectRatio", "none");
     svg.innerHTML = `<defs>${["forward", "backward", "unknown", "display"].map((direction) => `<marker id="timeline-ref-${direction}" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7 Z" fill="var(--reference-${direction})"/></marker>`).join("")}</defs>${arcs.map((arc, index) => {
-      const { bindings, used, verified, direction } = arc;
-      const status = summary.showExistingFrame ? "display source" : used ? "used by blocks" : verified ? "unused candidate" : "candidate; usage unknown";
+      const { bindings, used, verified, direction, listUsed } = arc;
+      const status = summary.showExistingFrame ? "display source" : used ? "used by blocks" : listUsed ? `${direction === "backward" ? "L1" : "L0"} prediction present; exact picture usage unavailable` : verified ? "unused candidate" : "header dependency; usage unknown";
       const pictures = [...new Set(bindings.map((entry) => pictureLabel(entry.picture, { frameId: entry.frameId })))].join("; ");
-      const group = { forward: "FWD", backward: "BWD", display: "SHOW", unknown: "?" }[direction];
+      const group = ["h264", "hevc"].includes(codec) ? (direction === "backward" ? "L1" : "L0") : { forward: "FWD", backward: "BWD", display: "SHOW", unknown: "?" }[direction];
       const label = `F${arc.frame.decodeIndex} · ${group}${arc.frameId === selectedFrame.frameId ? " · other picture" : ""}`;
-      const routes = bindings.map((entry) => `${REFERENCE_NAMES[entry.reference - 1] ?? "Display"} → DPB[${entry.slot}]`);
+      const routes = bindings.map((entry) => `${entry.listName ?? REFERENCE_NAMES[entry.reference - 1] ?? "Display"} → DPB[${entry.slot}]`);
       return `<g data-reference-direction="${direction}" data-reference-target="${arc.frameId}"><title>${escapeHtml(`${pictures || label}: ${status}; ${group} group; ${routes.join(", ")}`)}</title><path d="${arc.path}" fill="none" stroke="var(--reference-${direction})" stroke-width="${used ? 2 : 1}"${used ? "" : ' stroke-dasharray="4 3"'} marker-end="url(#timeline-ref-${direction})"/><text x="${arc.end + 6}" y="${22 + index * 8}" fill="var(--reference-${direction})" font-size="10">${escapeHtml(label)}</text></g>`;
     }).join("")}${arcs.length ? "" : `<text x="12" y="25" fill="var(--muted)" font-size="11">${isIntraFrameType(summary.frameTypeName) ? "Intra frame · no temporal dependencies" : "No resolved temporal dependencies"}</text>`}`;
   };
@@ -1943,6 +1997,51 @@ function referenceStateFor(frameId) {
   const index = pictureStateIndex();
   const selected = frameId === state.selectedFrameId ? index?.obus.get(selectedObu()?.obuId) : null;
   return selected?.frameId === frameId ? selected : index?.frames.get(frameId) ?? null;
+}
+
+async function ensureStoredBlockOverlay(frameId) {
+  if (!state.blockOverlaySnapshotId || state.overlay?.frames?.some((frame) => frame.frameId === frameId)) return;
+  const existing = state.storedBlockFrames.get(frameId);
+  if (existing) return existing;
+  const task = (async () => {
+    const id = state.blockOverlaySnapshotId;
+    const frameResponse = await fetch(`/api/block-overlays/${id}/frames?offset=${frameId}&limit=1`);
+    if (!frameResponse.ok) throw new Error(`Stored block frame lookup failed (${frameResponse.status})`);
+    const framePage = await frameResponse.json();
+    const descriptor = framePage.records?.find((frame) => frame.frameId === frameId);
+    if (!descriptor) return null;
+    const blocks = [];
+    for (let offset = 0; offset < descriptor.blockCount; offset += 10_000) {
+      const response = await fetch(`/api/block-overlays/${id}/blocks?offset=${descriptor.blockStart + offset}&limit=${Math.min(10_000, descriptor.blockCount - offset)}`);
+      if (!response.ok) throw new Error(`Stored block loading failed (${response.status})`);
+      const page = await response.json();
+      blocks.push(...page.records.map(({ frameId: recordFrameId, ...block }) => block));
+    }
+    const summary = state.report.frames.find((frame) => frame.frameId === frameId)?.headerSummary ?? {};
+    const overlay = {
+      frameId,
+      width: summary.codedWidth ?? summary.frameWidth,
+      height: summary.codedHeight ?? summary.frameHeight,
+      frameType: summary.frameTypeName,
+      baseQp: summary.baseQp ?? summary.baseQIdx ?? null,
+      qpMax: reportCodec() === "av1" ? 255 : 51,
+      features: state.report.blockInspection?.features ?? [],
+      blocks,
+    };
+    if (state.blockOverlaySnapshotId !== id) return null;
+    state.overlay ??= { frames: [] };
+    state.overlay.frames.push(overlay);
+    if (state.view === "frame" && state.selectedFrameId === frameId) renderFramePreview();
+    return overlay;
+  })();
+  state.storedBlockFrames.set(frameId, task);
+  try {
+    return await task;
+  } catch (error) {
+    state.storedBlockFrames.delete(frameId);
+    showToast(`Block overlay loading failed: ${error.message}`);
+    return null;
+  }
 }
 
 function dynamicBlockCacheKey(codec, requestFrameIndex, windowId = null) {
@@ -1970,7 +2069,7 @@ function selectedPictureOverlay(frameId) {
 
 async function ensureDynamicBlockOverlay(codec, requestFrameIndex, width, height, expectedCacheKey, windowId = null) {
   if (!["h264", "hevc", "vp9"].includes(codec) || !hasMediaSource() || requestFrameIndex == null) return;
-  if (state.health?.blockInspectionCodecs?.[codec] === false) return;
+  if ((state.health?.onDemandBlockInspectionCodecs?.[codec] ?? state.health?.blockInspectionCodecs?.[codec]) === false) return;
   const key = dynamicBlockCacheKey(codec, requestFrameIndex, windowId);
   const existing = state.dynamicBlocks.get(key);
   if (existing && (existing.status === "loading" || existing.status === "ready" || existing.status === "error")) {
@@ -2014,7 +2113,7 @@ async function ensureDynamicBlockOverlay(codec, requestFrameIndex, width, height
 
 function picturePreviewTarget() {
   const frameId = state.selectedFrameId;
-  const { frame, windowId, localFrameIndex } = frameMediaLocation(frameId);
+  const { frame, windowId, localPreviewIndex } = frameMediaLocation(frameId);
   const windowLoaded = frame?.windowLoaded !== false;
   const referenceState = referenceStateFor(frameId);
   const picture = referenceState?.picture;
@@ -2023,8 +2122,8 @@ function picturePreviewTarget() {
     : picture
       ? (picture.previewIndex !== undefined ? picture.previewIndex : picture.previewFrameId)
       : (referenceState?.obuId != null ? null : frameId);
-  const requestFrameIndex = (state.mediaSessionId && windowId && localFrameIndex !== null)
-    ? localFrameIndex
+  const requestFrameIndex = (state.mediaSessionId && windowId && localPreviewIndex !== null)
+    ? localPreviewIndex
     : resolvedPreviewIndex;
   const baseCacheKey = referenceState?.summary?.showExistingFrame
     ? `show-existing:${frameId}:${resolvedPreviewIndex}`
@@ -2034,7 +2133,7 @@ function picturePreviewTarget() {
     cacheKey,
     previewIndex: resolvedPreviewIndex,
     requestFrameIndex,
-    label: picture ? `${pictureLabel(picture)} · Header OBU ${picture.obuId ?? "?"}` : `Frame ${frameId}` };
+    label: picture ? `${pictureLabel(picture)} · Header ${codecUnitLabel(reportCodec())} ${picture.obuId ?? "?"}` : `Frame ${frameId}` };
 }
 
 function selectPicture(obuId) {
@@ -2169,10 +2268,11 @@ function renderSelection() {
 
 function byteClasses(index, obu, node) {
   const classes = ["hex-byte"];
-  const nodeStart = node?.bitRange ? Math.floor(node.bitRange.startBit / 8) : null;
-  const nodeEnd = node?.bitRange ? Math.ceil((node.bitRange.startBit + node.bitRange.lengthBits) / 8) : null;
-  const selectedStart = nodeStart ?? obu.byteRange.start;
-  const selectedEnd = nodeEnd ?? obu.byteRange.start + obu.byteRange.length;
+  const hasBitRange = Number.isFinite(node?.bitRange?.startBit) && Number.isFinite(node?.bitRange?.lengthBits);
+  const nodeStart = hasBitRange ? Math.floor(node.bitRange.startBit / 8) : null;
+  const nodeEnd = hasBitRange ? Math.ceil((node.bitRange.startBit + node.bitRange.lengthBits) / 8) : null;
+  const selectedStart = nodeStart ?? node?.byteRange?.start ?? obu.byteRange.start;
+  const selectedEnd = nodeEnd ?? (node?.byteRange ? node.byteRange.start + node.byteRange.length : obu.byteRange.start + obu.byteRange.length);
   if (index >= selectedStart && index < selectedEnd) classes.push("selected");
   if (index >= obu.headerRange.start && index < obu.headerRange.start + obu.headerRange.length) classes.push("header");
   return classes.join(" ");
@@ -2219,6 +2319,7 @@ async function loadSessionBytes(cacheKey, windowId, start, length) {
     if (obu) {
       elements.viewportContent.innerHTML = renderHex(obu, selectedNode());
       applyDataStyles(elements.viewportContent);
+      renderInspector(obu, selectedNode(), state.selectedBlock);
     }
   }
 }
@@ -2245,6 +2346,10 @@ function renderHexRows(readByte, totalLength, rowStart, rowEnd, obu, node, trunc
 }
 
 function renderHex(obu, node) {
+  if (state.bytes && state.report?.source?.byteCoordinateSpace === "extracted-es") {
+    const frame = state.report.frames.find((candidate) => candidate.frameId === obu.frameId);
+    return `<div class="panel-empty"><p>Byte View uses extracted elementary-stream offsets for this container.</p><small>${frame?.sourceRange ? `Original packet range: ${formatRange(frame.sourceRange)}. ` : ""}NAL-level byte highlighting is unavailable because the original TS/FLV/AVI packet boundaries do not map one-to-one to the extracted stream.</small></div>`;
+  }
   const maxHexSpan = 16 * 1024;
   const focusStart = Math.max(0, obu.byteRange.start - 16);
   const fullEnd = obu.byteRange.start + obu.byteRange.length + 16;
@@ -2456,14 +2561,15 @@ function renderOverview(obu) {
     counts[name] = (counts[name] ?? 0) + 1;
     return counts;
   }, {}));
-  const rawPoints = statistics?.points ?? frames.map((frame) => ({
+  const statisticPoints = new Map((statistics?.points ?? []).map((point) => [point.frameId, point]));
+  const rawPoints = frames.map((frame) => statisticPoints.get(frame.frameId) ?? {
     frameId: frame.frameId,
-    sizeBytes: frame.declaredSize,
+    sizeBytes: frame.declaredSize ?? frame.sampleRange?.length ?? 0,
     bitrateBitsPerSecond: null,
     durationSeconds: null,
     frameType: frame.headerSummary?.frameTypeName ?? "UNKNOWN",
-    keyframe: frame.frameId === 0,
-  }));
+    keyframe: frame.keyframe ?? frame.frameId === 0,
+  });
   const chartPoints = sampleChartPoints(rawPoints, state.frameChartMetric);
   const chartValue = (point) => state.frameChartMetric === "bitrate"
     ? point.bitrateBitsPerSecond ?? 0
@@ -3404,7 +3510,7 @@ function renderBlockDistribution(title, distribution, maximumItems = 8) {
   return `<section class="block-stat-card"><header><h4>${escapeHtml(title)}</h4><span>known ${distribution.knownCount.toLocaleString()} · missing ${distribution.missingCount.toLocaleString()}</span></header>${rows || `<div class="block-stat-empty">No produced values</div>`}${truncated}</section>`;
 }
 
-function renderBlockStatisticsPanel(statistics, motionLegend = "") {
+function renderBlockStatisticsPanel(statistics, motionLegend = "", quantizerName = "QIndex") {
   const coverage = statistics.coverage;
   const overlap = coverage.status === "exact"
     ? `${formatStatistic(coverage.overlapArea, 0)} px²`
@@ -3413,16 +3519,16 @@ function renderBlockStatisticsPanel(statistics, motionLegend = "") {
   const coefficients = statistics.coefficients;
   const qMaximum = Math.max(...statistics.qindexHistogram.bins.map(({ area }) => area), 1);
   const qHistogram = statistics.qindexHistogram.bins.map((bin) => `<i data-css-height="${Math.max(bin.area ? 3 : 0, bin.area / qMaximum * 100)}%" title="Q ${bin.minimum}–${bin.maximum}: ${bin.count} records · ${formatPercent(bin.areaRatio)} known record-area"><b></b><span>${bin.minimum}</span></i>`).join("");
-  return `<details class="block-statistics-panel"><summary><span>Block statistics · luma</span><small>Coverage, QIndex and coding distribution</small></summary>
+  return `<details class="block-statistics-panel"><summary><span>Block statistics · luma</span><small>Coverage, ${escapeHtml(quantizerName)} and coding distribution</small></summary>
     <div class="block-stat-metrics">
       <div><span>Luma records</span><b>${statistics.lumaRecordCount.toLocaleString()}</b><small>${statistics.nonLumaRecordCount.toLocaleString()} non-luma excluded</small></div>
       <div><span>Exact coverage</span><b>${coverage.status === "exact" ? formatPercent(coverage.coverageRatio) : "—"}</b><small>${coverage.status === "exact" ? `${formatStatistic(coverage.coveredArea, 0)} / ${formatStatistic(coverage.frameArea, 0)} px²` : coverage.status}</small></div>
       <div><span>Overlap area</span><b>${overlap}</b><small>duplicate sum ${formatStatistic(coverage.duplicateArea, 0)} px²</small></div>
-      <div><span>QIndex</span><b>${formatStatistic(qindex.areaWeightedMean)}</b><small>min ${formatStatistic(qindex.minimum)} · p50 ${formatStatistic(qindex.median)} · p95 ${formatStatistic(qindex.p95)} · max ${formatStatistic(qindex.maximum)} · missing ${qindex.missingCount}</small></div>
-      <div><span>Non-zero coeffs</span><b>${formatStatistic(coefficients.sum, 0)}</b><small>mean ${formatStatistic(coefficients.mean)} · max ${formatStatistic(coefficients.maximum)} · missing ${coefficients.missingCount}</small></div>
+      <div><span>${escapeHtml(quantizerName)}</span><b>${formatStatistic(qindex.areaWeightedMean)}</b><small>min ${formatStatistic(qindex.minimum)} · p50 ${formatStatistic(qindex.median)} · p95 ${formatStatistic(qindex.p95)} · max ${formatStatistic(qindex.maximum)} · missing ${qindex.missingCount}</small></div>
+      <div><span>Non-zero coefficients</span><b>${formatStatistic(coefficients.sum, 0)}</b><small>mean ${formatStatistic(coefficients.mean)} · max ${formatStatistic(coefficients.maximum)} · missing ${coefficients.missingCount}</small></div>
       <div><span>Skip blocks</span><b>${statistics.skipCount.toLocaleString()}</b></div>
     </div>
-    <section class="block-q-histogram"><header><h4>QIndex distribution</h4><span>16-value bins · area weighted</span></header><div>${qHistogram}</div></section>
+    <section class="block-q-histogram"><header><h4>${escapeHtml(quantizerName)} distribution</h4><span>16-value bins · area weighted</span></header><div>${qHistogram}</div></section>
     <div class="block-distribution-grid">
       ${renderBlockDistribution("Prediction mode", statistics.distributions.mode)}
       ${renderBlockDistribution("Partition", statistics.distributions.partition)}
@@ -3455,6 +3561,7 @@ async function renderFramePreview() {
     bindPictureControl();
     return;
   }
+  if (codec === "av1" && state.blockOverlaySnapshotId) void ensureStoredBlockOverlay(frameId);
   const frameOverlay = selectedPictureOverlay(frameId);
   const hasBlocks = (frameOverlay?.blocks.length ?? 0) > 0;
   const useFfmpegMv = codec === "h264" && !hasBlocks && state.analysisMode === "simple-motion";
@@ -3467,6 +3574,8 @@ async function renderFramePreview() {
       ?? displaySummary.frameWidth ?? state.report.container?.width ?? 1;
     const height = (Number.isInteger(frameOverlay?.height) && frameOverlay.height > 0 ? frameOverlay.height : null)
       ?? displaySummary.frameHeight ?? state.report.container?.height ?? 1;
+    const pictureWidth = displaySummary.upscaledWidth ?? width;
+    const pictureHeight = displaySummary.upscaledHeight ?? height;
 
     let sbSize = 64;
     let cuLabel = "SB";
@@ -3512,7 +3621,7 @@ async function renderFramePreview() {
       tileLayout = computeTileGridLayout(tileInfo.summary, width, height, sbSize, { tileByteSizes: tileInfo.tileByteSizes });
     }
 
-    const hasSliceOverlay = sliceList.length > 1 || (codec === "h264" && sliceList.length > 0);
+    const hasSliceOverlay = sliceList.length > 1;
     const hasPartitionOverlay = Boolean(tileLayout || sliceLayout || codec !== "av1");
     const hasFfmpegMotion = codec === "h264" && !hasBlocks && state.health?.capabilities?.framePreview !== false;
     const modes = analysisModes(frameOverlay?.blocks ?? [], overlaySupportsFeature, {
@@ -3601,7 +3710,7 @@ async function renderFramePreview() {
     const layerControls = hasBlocks ? `<div class="block-controls">
       <label ${activeMode.id === "info-overlays" ? "" : "hidden"}>Overlay <select id="block-layer">${activeMode.id === "info-overlays" ? `${layerOption("qindex", qpLayerLabel)}${layerOption("quant-delta", "QP delta")}` : layerOption(activeMode.layer, activeMode.label)}</select></label>
       <label><input id="block-borders" type="checkbox" ${state.showBlockBorders ? "checked" : ""}>Block borders</label>
-      <label>Labels <select id="block-labels" ${["mode", "coefficients", "motion"].includes(state.overlayLayer) ? "" : "disabled"}>${[["auto", "Auto"], ["selected", "Selected block"], ["off", "Off"]].map(([value, label]) => `<option value="${value}" ${state.blockLabels === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+      <label>Labels <select id="block-labels" ${["mode", "coefficients", "motion", "qindex", "quant-delta"].includes(state.overlayLayer) ? "" : "disabled"}>${[["auto", "Auto"], ["selected", "Selected block"], ["off", "Off"]].map(([value, label]) => `<option value="${value}" ${state.blockLabels === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
       <label class="motion-toggle" title="Show prediction offsets from each block center. Expand Motion vector guide for units and reference colors."><input id="mv-toggle" type="checkbox" ${state.showMotionVectors && hasMotionVectors ? "checked" : ""} ${hasMotionVectors ? "" : "disabled"}>Motion vectors</label>
       </div>${renderMotionVectorGuide()}<details class="analysis-disclosure"${state.blockVisibilityFilter !== "all" ? " open" : ""}><summary>Overlay settings${state.blockVisibilityFilter !== "all" ? ` · Filter: ${escapeHtml(state.blockVisibilityFilter)}` : ""}</summary><div class="block-controls">
       <label>Filter <select id="block-filter">${[
@@ -3625,18 +3734,27 @@ async function renderFramePreview() {
     const structuralLegend = structuralLegendItems.length
       ? `<div class="block-layer-legend">${structuralLegendItems.join("")}</div>`
       : "";
+    const quickLegend = state.overlayLayer === "qindex"
+      ? `<div class="preview-quick-legend qp-legend"><span>${escapeHtml(qpLayerLabel)} 0</span><i class="qp-gradient" aria-hidden="true"></i><span>${escapeHtml(qpLayerLabel)} ${qpMax}</span><small>Block colors compare quantization within this picture</small></div>`
+      : state.overlayLayer === "quant-delta"
+        ? `<div class="preview-quick-legend qp-legend"><span>Negative Δ</span><i class="quant-delta-gradient" aria-hidden="true"></i><span>Positive Δ</span><small>Gray = zero delta</small></div>`
+        : state.overlayLayer === "mode"
+        ? `<div class="preview-quick-legend"><span><i data-css-color="#36d4ba"></i>Intra</span><span><i data-css-color="#4ba4ff"></i>Inter</span><span><i data-css-color="#ffb547"></i>Skip</span></div>`
+        : state.overlayLayer === "motion"
+          ? `<div class="preview-quick-legend"><span><i data-css-color="#35d4ba"></i>L0 / MV 1</span><span><i data-css-color="#ff6777"></i>L1 / MV 2</span><small>Small vectors below ${state.motionVectorMinimumMagnitude} px are hidden</small></div>`
+          : "";
 
     const motionReferences = motionSummary ? Object.entries(motionSummary.referenceSlotCounts)
-      .map(([slot, count], index) => `<span><i data-css-mv-color="${motionVectorColorCss(Number(slot), index)}"></i>Ref ${slot} <b>${count}</b></span>`).join("") : "";
+      .map(([slot, count], index) => `<span><i data-css-mv-color="${motionVectorColorCss(Number(slot), index)}"></i>${["h264", "hevc"].includes(codec) ? `L${slot}` : `Ref ${slot}`} <b>${count}</b></span>`).join("") : "";
     const motionLegend = hasBlocks && motionFeatureAvailable ? `<div class="motion-vector-summary"><div><span>MV <b>${motionSummary.vectorCount}</b></span><span>Compound <b>${motionSummary.compoundBlockCount}</b></span><span>Zero <b>${motionSummary.zeroVectorCount}</b></span><span>Mean <b>${formatMotionPixels(motionSummary.meanMagnitudePixels)}</b></span><span>Max <b>${formatMotionPixels(motionSummary.maximumMagnitudePixels)}</b></span>${motionSummary.unknownPrecisionCount ? `<span class="warning">Unknown precision <b>${motionSummary.unknownPrecisionCount}</b></span>` : ""}</div><div class="motion-reference-legend">${motionReferences || "No reference slots"}</div></div>` : "";
-    const blockStatisticsPanel = blockStatistics ? renderBlockStatisticsPanel(blockStatistics, motionLegend) : "";
+    const blockStatisticsPanel = blockStatistics ? renderBlockStatisticsPanel(blockStatistics, motionLegend, qpLayerLabel) : "";
     const visibleBlockCount = blockStatistics?.filterCounts[state.blockVisibilityFilter] ?? 0;
     const noBlocksMessage = codec !== "av1"
-      ? (dynamicEntry?.status === "loading" || (!dynamicEntry && state.health?.blockInspectionCodecs?.[codec] !== false))
+      ? (dynamicEntry?.status === "loading" || (!dynamicEntry && (state.health?.onDemandBlockInspectionCodecs?.[codec] ?? state.health?.blockInspectionCodecs?.[codec]) !== false))
         ? `Decoding ${codecDisplayName(codec)} block partitions, prediction modes, motion vectors, and QP…`
         : dynamicEntry?.status === "error"
-          ? `${codecDisplayName(codec)} structural view (${dynamicEntry.message}).`
-          : `${codecDisplayName(codec)} structural inspection active${useFfmpegMv ? " · FFmpeg codecview motion vectors" : tileLayout ? ` · ${tileLayout.tileCols}×${tileLayout.tileRows} tiles` : sliceList.length ? ` · ${sliceList.length} slice${sliceList.length === 1 ? "" : "s"}` : ""}.`
+          ? `Showing header-derived structure only. Block inspection: ${dynamicEntry.message}.`
+          : `Header-derived ${codecDisplayName(codec)} structure${useFfmpegMv ? " · FFmpeg codecview motion vectors" : tileLayout ? ` · ${tileLayout.tileCols}×${tileLayout.tileRows} tile grid` : sliceList.length ? ` · ${sliceList.length} slice${sliceList.length === 1 ? "" : "s"}` : ""}.`
       : target.picture?.hidden
         ? "Block data unavailable for this picture. Hidden-picture overlays have not been exported."
         : state.report.blockInspection?.status === "failed"
@@ -3646,29 +3764,23 @@ async function renderFramePreview() {
               ? `This frame reuses reference slot ${displaySummary.frameToShowMapIdx}; block records for the reused picture are unavailable.`
               : "No new block records for this frame. Select another frame to inspect coding blocks."
             : "Block inspection is disabled. Configure libaom inspection and reopen the stream, or import block data from Tools.";
-    elements.viewportContent.innerHTML = `<div class="frame-preview">${pictureControls}<div class="preview-scroll"><div class="preview-stage"><img src="${cached.url}" alt="${escapeHtml(target.label)} decoded preview">${grid}${blocks}${tileGrid}${tileBadges}${sliceGrid}${sliceBadges}</div></div><div class="preview-caption"><span>${width}×${height}</span><label class="overlay-toggle"><input id="sb-grid-toggle" type="checkbox" ${showCuInitially ? "checked" : ""}> ${sbSize}×${sbSize} ${escapeHtml(cuLabel)} grid</label>${tileToggleMarkup}${sliceToggleMarkup}</div>${layerControls}${structuralLegend}<div class="overlay-note">${hasBlocks ? `<span id="block-visible-count">${visibleBlockCount}</span> / ${frameOverlay.blocks.length} blocks visible` : escapeHtml(noBlocksMessage)}</div>${blockStatisticsPanel}</div>`;
+    elements.viewportContent.innerHTML = `<div class="frame-preview">${pictureControls}<div class="preview-scroll"><div class="preview-stage"><img src="${cached.url}" alt="${escapeHtml(target.label)} decoded preview">${grid}${blocks}${tileGrid}${tileBadges}${sliceGrid}${sliceBadges}</div></div><div class="preview-caption"><span>${pictureWidth}×${pictureHeight}${pictureWidth !== width || pictureHeight !== height ? ` display · coded ${width}×${height}` : ""}</span><label class="overlay-toggle"><input id="sb-grid-toggle" type="checkbox" ${showCuInitially ? "checked" : ""}> ${sbSize}×${sbSize} ${escapeHtml(cuLabel)} grid</label>${tileToggleMarkup}${sliceToggleMarkup}</div>${layerControls}${structuralLegend}${quickLegend}<div class="overlay-note">${hasBlocks ? `<span id="block-visible-count">${visibleBlockCount}</span> / ${frameOverlay.blocks.length} blocks visible` : escapeHtml(noBlocksMessage)}</div>${blockStatisticsPanel}</div>`;
     applyDataStyles(elements.viewportContent);
     bindPictureControl();
     const stage = elements.viewportContent.querySelector(".preview-stage");
-    stage.style.aspectRatio = `${width} / ${height}`;
-    const fitWidth = `min(100%, ${width / height * 65}vh, ${width / height * 600}px)`;
-    stage.style.width = state.previewZoom === "fit" ? fitWidth : `${width * Number(state.previewZoom)}px`;
-    const vpaTabModes = [
-      ["yuv", "YUV"],
-      ["coding-flow", "Partition"],
-      ["predictions", "Prediction"],
-      ["simple-motion", "Motion (MV)"],
-      ["info-overlays", "QP"],
-      ["residuals", "Residuals"],
-    ];
+    stage.style.aspectRatio = `${pictureWidth} / ${pictureHeight}`;
+    const fitWidth = `min(100%, ${pictureWidth / pictureHeight * 65}vh, ${pictureWidth / pictureHeight * 600}px)`;
+    stage.style.width = state.previewZoom === "fit" ? fitWidth : `${pictureWidth * Number(state.previewZoom)}px`;
+    const vpaTabModes = ["yuv", "coding-flow", "predictions", "simple-motion", "info-overlays", "residuals"];
     const modeById = new Map(modes.map((mode) => [mode.id, mode]));
-    const modePills = `<div class="vpa-mode-tabs" role="tablist" aria-label="Analysis mode">${vpaTabModes.map(([id, label]) => {
+    const modePills = `<div class="vpa-mode-tabs" role="tablist" aria-label="Picture overlay">${vpaTabModes.map((id) => {
       const mode = modeById.get(id);
       const available = Boolean(mode?.available);
       const selected = activeMode.id === id;
-      return `<button type="button" role="tab" class="vpa-mode-tab ${selected ? "active" : ""}" data-vpa-mode="${id}" aria-selected="${selected}" ${available ? "" : "disabled"} title="${escapeHtml(mode?.note ?? label)}">${label}</button>`;
+      const label = mode?.label ?? id;
+      return `<button type="button" role="tab" class="vpa-mode-tab ${selected ? "active" : ""}" data-vpa-mode="${id}" aria-selected="${selected}" ${available ? "" : "disabled"} title="${escapeHtml(mode?.note ?? label)}">${escapeHtml(label)}</button>`;
     }).join("")}</div>`;
-    stage.parentElement.insertAdjacentHTML("beforebegin", `<div class="preview-toolbar">${modePills}<label hidden>Mode <select id="analysis-mode">${modes.map((mode) => `<option value="${mode.id}" ${mode.id === activeMode.id ? "selected" : ""} ${mode.available ? "" : "disabled"} title="${escapeHtml(mode.note)}">${mode.label}${mode.available ? "" : " — unavailable"}</option>`).join("")}</select></label><label>Zoom <select id="preview-zoom" title="Wheel to zoom · Drag to pan · Double-click to fit">${previewZoomOptions()}</select></label><button id="preview-reset" class="secondary-button" type="button" title="Reset zoom and pan">Reset</button></div>${(hasBlocks || hasPartitionOverlay || useFfmpegMv) && activeMode.id !== "yuv" ? `<p class="mode-description">${escapeHtml(activeMode.note)}</p>` : ""}`);
+    stage.parentElement.insertAdjacentHTML("beforebegin", `<div class="preview-toolbar">${modePills}<label hidden>Mode <select id="analysis-mode">${modes.map((mode) => `<option value="${mode.id}" ${mode.id === activeMode.id ? "selected" : ""} ${mode.available ? "" : "disabled"} title="${escapeHtml(mode.note)}">${mode.label}${mode.available ? "" : " — unavailable"}</option>`).join("")}</select></label><label>Zoom <select id="preview-zoom" title="Ctrl + mouse wheel: zoom · Drag: pan · Double-click: fit">${previewZoomOptions()}</select></label><button id="preview-reset" class="secondary-button" type="button" title="Fit the whole picture and reset pan">Fit</button><span class="preview-gesture-hint">Ctrl + wheel: zoom · Wheel: scroll · Drag: pan · Double-click: fit</span></div><p class="mode-description"><strong>${escapeHtml(activeMode.label)}</strong> · ${escapeHtml(activeMode.note)}</p>`);
     const applyModeChange = (modeId) => {
       const mode = modes.find(({ id }) => id === modeId);
       if (!mode?.available) return;
@@ -3721,9 +3833,9 @@ async function renderFramePreview() {
     if (hasBlocks) setupBlockOverlay(frameOverlay.blocks, width, height, hasMotionVectors, { tileLayout, sbSize, cuLabel, codec, qpMax, syncTileOverlayVisibility });
     const previewViewport = elements.viewportContent.querySelector(".preview-scroll");
     previewViewport.tabIndex = 0;
-    previewViewport.setAttribute("aria-label", "Frame viewer. Wheel or +/- to zoom. Drag or arrow keys to pan. Home centers; 0 or double-click fits the picture.");
+    previewViewport.setAttribute("aria-label", "Frame viewer. Ctrl + wheel or +/- to zoom. Drag or arrow keys to pan. Home centers; 0 or double-click fits the picture.");
     state.previewPanCleanup = attachPreviewPan(previewViewport, { viewState: state.previewView,
-      zoom: { sourceWidth: width, fitWidth, onChange(value) {
+      zoom: { sourceWidth: pictureWidth, fitWidth, onChange(value) {
         state.previewZoom = value;
         const control = elements.viewportContent.querySelector("#preview-zoom");
         if (control) { control.innerHTML = previewZoomOptions(); control.value = String(value); }
@@ -3833,7 +3945,7 @@ function setupBlockOverlay(
         const { picture, region } = source;
         const refWidth = picture?.summary.frameWidth, refHeight = picture?.summary.frameHeight;
         const crop = region ? `${region.x - Math.max(16, region.width / 2)} ${region.y - Math.max(16, region.height / 2)} ${region.width + Math.max(32, region.width)} ${region.height + Math.max(32, region.height)}` : null;
-        const route = `R${source.reference ?? "?"} → cache slot ${source.slot ?? "?"} · header OBU ${picture?.obuId ?? "?"}`;
+        const route = `${predictionReferenceLabel(source.reference, codec)} → cache slot ${source.slot ?? "?"} · header OBU ${picture?.obuId ?? "?"}`;
         return `<section class="prediction-source-card"><h4>Predictor ${source.index + 1} ← ${escapeHtml(pictureLabel(picture, { frameId: source.frameId }))}</h4><small>${escapeHtml(route)}</small>${samePacketReference(picture, referenceState) ? `<p>Same packet, different picture — still INTER.</p>` : ""}${region ? `<svg class="reference-picture" data-source-view="${source.index}" viewBox="${crop}" aria-label="Reference picture and source area"><image data-reference-image width="${refWidth}" height="${refHeight}"/><rect x="${block.x}" y="${block.y}" width="${block.width}" height="${block.height}" fill="none" stroke="#fff" stroke-dasharray="3 2" stroke-width="1" vector-effect="non-scaling-stroke"/><line x1="${block.x + block.width / 2}" y1="${block.y + block.height / 2}" x2="${region.x + region.width / 2}" y2="${region.y + region.height / 2}" stroke="#ffbf69" stroke-width="2" vector-effect="non-scaling-stroke"/><rect x="${region.x}" y="${region.y}" width="${region.width}" height="${region.height}" fill="#ffbf6930" stroke="#ffbf69" stroke-width="2" vector-effect="non-scaling-stroke"/></svg><div class="source-actions"><button type="button" data-source-full="${source.index}">Full reference</button>${picture.previewFrameId != null ? `<button type="button" data-source-jump="${picture.previewFrameId}">View picture in F${picture.previewFrameId}</button>` : ""}</div><p>Source (${number(region.x)}, ${number(region.y)}) · ${region.width}×${region.height} · Δ (${number(source.mv.x)}, ${number(source.mv.y)}) px</p><p>${source.overlaps.length ? `Overlaps ${source.overlaps.slice(0, 12).map((entry) => `B${entry.blockId}`).join(", ")}${source.overlaps.length > 12 ? ` +${source.overlaps.length - 12} more` : ""}` : picture.hidden ? "Hidden-picture coding block IDs unavailable" : "No overlapping coding block records"}</p><small data-source-status="${source.index}">${picture.previewFrameId == null ? "Decoded preview of this hidden picture is unavailable" : "Loading reference picture…"}</small>` : `<p>${escapeHtml(source.reason)}</p>`}</section>`;
       }).join("")}`;
       sourcePanel.querySelectorAll("[data-source-full]").forEach((button) => button.addEventListener("click", () => {
@@ -3883,7 +3995,7 @@ function setupBlockOverlay(
     viewport.append(readout);
     const paintLabels = () => {
       if (state.blockRenderer !== renderer) return;
-      const enabled = ["mode", "coefficients", "motion"].includes(state.overlayLayer);
+      const enabled = ["mode", "coefficients", "motion", "qindex", "quant-delta"].includes(state.overlayLayer);
       canvas.parentElement.classList.toggle("analysis-emphasis", enabled && state.dimAnalysisPicture);
       const labelControl = elements.viewportContent.querySelector("#block-labels");
       if (labelControl) labelControl.disabled = !enabled;
@@ -4153,11 +4265,18 @@ function propertyRows(entries) {
 }
 
 function renderBitStrip(node) {
-  if (!node?.bitRange || !state.bytes) return "";
+  if (!node?.bitRange || (state.bytes && state.report?.source?.byteCoordinateSpace === "extracted-es")) return "";
+  const firstByte = Math.floor(node.bitRange.startBit / 8);
+  const lastByte = Math.ceil((node.bitRange.startBit + Math.min(64, node.bitRange.lengthBits)) / 8);
+  const cached = state.bytes ? null : [...state.sessionBytesCache.values()].find((entry) => entry.status === "ready"
+    && entry.start <= firstByte && entry.start + entry.bytes.length >= lastByte);
+  const bytes = state.bytes ?? cached?.bytes;
+  if (!bytes) return "";
+  const byteOffset = state.bytes ? 0 : cached.start;
   const bits = [];
   for (let position = 0; position < Math.min(64, node.bitRange.lengthBits); position += 1) {
     const absolute = node.bitRange.startBit + position;
-    const byte = state.bytes[Math.floor(absolute / 8)];
+    const byte = bytes[Math.floor(absolute / 8) - byteOffset];
     const value = (byte >> (7 - (absolute % 8))) & 1;
     bits.push(`<span class="bit hot" title="bit ${absolute}">${value}</span>`);
   }
@@ -4169,7 +4288,7 @@ function renderMotionVectorGuide() {
     <div class="motion-guide-content">
       <p>A motion vector describes a block's prediction offset in a reference picture. The arrow starts at the current block center and shows that offset: positive X points right and positive Y points down. It does not directly measure an object's speed or its motion to the next frame.</p>
       <p><b>Units:</b> Raw values use the recorded subpixel precision. For example, (8, -16) at 1/8 pel means (+1, -2) pixels: 1 pixel right and 2 pixels up. |MV| is the displacement length in pixels.</p>
-      <p><b>References:</b> MV 1 and MV 2 are the first and second prediction vectors; compound prediction can use both. Their numbers do not indicate forward or backward time. Ref identifies the recorded reference, not a frame number. Arrow colors follow the reference legend; vectors for a selected block are white.</p>
+      <p><b>References:</b> MV 1 and MV 2 are the first and second prediction vectors; compound prediction can use both. Their numbers do not indicate forward or backward time. ${["h264", "hevc"].includes(reportCodec()) ? "L0[?] and L1[?] identify the prediction list, but FFmpeg does not export the block's list index; compare them with L0[0], L0[1], L1[0]… in References & DPB without assuming an exact entry." : "R0, R1… identify the codec reference in zero-based display order, not a frame number."} Arrow colors follow the reference legend; vectors for a selected block are white.</p>
       <p><b>Display:</b> MV scale enlarges arrows without changing the reported values. Min magnitude filters by the original pixel displacement. Zero vectors and vectors with unknown precision have no arrow; intra blocks normally have no motion vectors. The Original picture layer hides all vectors.</p>
       <p><b>Statistics:</b> MV counts vectors with known precision, including zero vectors. Mean and Max use their unscaled lengths across the frame's block records; they do not count only the arrows currently visible.</p>
     </div></details>`;
@@ -4392,8 +4511,10 @@ function appendMultiCodecInspectorSections(codec, report, obu, node, frame, stat
     : codec === "hevc"
       ? buildHevcInspectorModel(report, obu, node)
       : buildVp9InspectorModel(report, obu, node);
+  const selectedUnit = (sec) => sec.obuId === obu.obuId || sec.obuIds?.includes(obu.obuId);
+  const orderedSections = [...(model?.sections ?? [])].sort((left, right) => Number(selectedUnit(right)) - Number(selectedUnit(left)));
 
-  for (const sec of model?.sections ?? []) {
+  for (const sec of orderedSections) {
     const meta = sec.meta ?? sec.badge ?? "";
     const secPrefix = `${codec}:${sec.id ?? sec.title}`;
     let contentParts = [];
@@ -4439,10 +4560,9 @@ function appendMultiCodecInspectorSections(codec, report, obu, node, frame, stat
     }
 
     if (!hasQuery || matchCount > 0) {
-      const isNalHeader = sec.id === "nal_header" || sec.id === "nalu-header";
       const defaultOpen = sec.defaultOpen !== undefined
         ? Boolean(sec.defaultOpen)
-        : !isNalHeader;
+        : selectedUnit(sec);
       sections.push({
         title: sec.title,
         meta,
@@ -4511,6 +4631,8 @@ function appendMultiCodecInspectorSections(codec, report, obu, node, frame, stat
         [`${unitLabel} range`, formatRange(obu.byteRange)],
         ["Header", formatRange(obu.headerRange)],
         ["Payload", formatRange(obu.payloadRange)],
+        ...(frame?.sourceRange ? [["Original packet", formatRange(frame.sourceRange)]] : []),
+        ...(frame?.clipSampleRange ? [["Window clip sample", formatRange(frame.clipSampleRange)]] : []),
         ["Syntax status", obu.syntaxStatus],
         ["Frame", frame ? `#${frame.decodeIndex} · PTS ${frame.timestamp}` : "raw stream"],
       ]),
@@ -4562,7 +4684,7 @@ function renderInspector(obu, node, block = null) {
           ["Mode", unavailableInspectionValue("mode", block.mode), true],
           ["Intra mode", block.intraMode == null ? null : intraPredictionName(block.intraMode)],
           ["Inter mode", unavailableInspectionValue("mode", block.interMode)],
-          ["Prediction references", block.refs.map((ref) => `R${ref}`).join(", ") || "—"],
+          ["Prediction references", block.refs.map((ref) => predictionReferenceLabel(ref, reportCodec())).join(", ") || "—"],
           ["Motion vectors", unavailableInspectionValue("motion-vector", vectors)],
           ["Compound type", block.compoundType],
         ]),

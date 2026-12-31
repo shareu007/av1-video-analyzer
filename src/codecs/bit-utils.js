@@ -124,7 +124,7 @@ export class ExpGolombBitReader {
  * `buffer[start..end]` and returns each NALU's exact byte boundaries.
  */
 export function scanAnnexBNalus(buffer, { start = 0, end = buffer.length, maxNalus = 250_000 } = {}) {
-  const limit = Math.min(buffer.length, end);
+  let limit = Math.min(buffer.length, end);
   const starts = [];
   let i = Math.max(0, start);
   while (i + 2 < limit) {
@@ -132,13 +132,19 @@ export function scanAnnexBNalus(buffer, { start = 0, end = buffer.length, maxNal
       if (buffer[i + 2] === 0x01) {
         starts.push({ startCodeStart: i, startCodeLength: 3, nalStart: i + 3 });
         i += 3;
-        if (starts.length >= maxNalus) break;
+        if (starts.length > maxNalus) {
+          limit = starts.pop().startCodeStart;
+          break;
+        }
         continue;
       }
       if (i + 3 < limit && buffer[i + 2] === 0x00 && buffer[i + 3] === 0x01) {
         starts.push({ startCodeStart: i, startCodeLength: 4, nalStart: i + 4 });
         i += 4;
-        if (starts.length >= maxNalus) break;
+        if (starts.length > maxNalus) {
+          limit = starts.pop().startCodeStart;
+          break;
+        }
         continue;
       }
     }
@@ -154,6 +160,7 @@ export function scanAnnexBNalus(buffer, { start = 0, end = buffer.length, maxNal
       nalEnd -= 1;
     }
     const nalLength = Math.max(0, nalEnd - cur.nalStart);
+    if (nalLength === 0) continue;
     nalus.push({
       startCodeStart: cur.startCodeStart,
       startCodeLength: cur.startCodeLength,
@@ -336,6 +343,8 @@ export function createSyntaxNodeBuilder({
 
   function add(path, value, { bitStart = 0, bitLength = 0, coding = "inferred", description = null } = {}) {
     if (nodes.length >= maxNodes) return null;
+    const sourceByteRange = mapByteRange(bitStart, bitLength);
+    const bitOffset = bitStart % 8;
     const node = {
       nodeId,
       obuId,
@@ -343,8 +352,13 @@ export function createSyntaxNodeBuilder({
       path,
       value,
       coding,
-      bitRange: { start: bitStart, length: bitLength },
-      byteRange: mapByteRange(bitStart, bitLength),
+      bitRange: {
+        startBit: sourceByteRange.start * 8 + bitOffset,
+        lengthBits: bitLength > 0 && rbspToRawOffset
+          ? Math.max(bitLength, sourceByteRange.length * 8 - bitOffset)
+          : bitLength,
+      },
+      byteRange: sourceByteRange,
       ...(description ? { description } : {}),
     };
     nodeId += 1;

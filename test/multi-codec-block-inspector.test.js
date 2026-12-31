@@ -21,6 +21,13 @@ function hasFfmpeg() {
   return spawnSync("ffmpeg", ["-version"], { encoding: "utf8" }).status === 0;
 }
 
+const H264_ENCODER = (() => {
+  const result = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
+  if (/\blibx264\b/.test(result.stdout ?? "")) return "libx264";
+  if (/\blibopenh264\b/.test(result.stdout ?? "")) return "libopenh264";
+  return "libx264";
+})();
+
 test("parseFfmpegH264MbDebug and buildBlocksFromH264MbDebug extract real H.264 partitions, modes, and QPs", () => {
   const sampleLog = [
     "[h264 @ 0x1] New frame, type: I",
@@ -53,6 +60,24 @@ test("parseFfmpegH264MbDebug and buildBlocksFromH264MbDebug extract real H.264 p
   assert.equal(pFrame.blocks.filter((b) => b.mode === "skip").length, 1);
 });
 
+test("FFmpeg 8 macroblock rows skip the variable-width row coordinate", () => {
+  const parsed = parseFfmpegH264MbDebug([
+    "[h264 @ 0x1] New frame, type: I",
+    "[h264 @ 0x1]    0 24i  22I  ",
+    "[h264 @ 0x1]    1 20I  26I  ",
+    "[h264 @ 0x1] New frame, type: P",
+    "[h264 @ 0x1]    0 24S  25>  ",
+    "[h264 @ 0x1]    1 26>  27>  ",
+  ].join("\n"));
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].mbCols, 2);
+  assert.equal(parsed[0].rows.length, 2);
+  const intra = buildBlocksFromH264MbDebug(parsed[0], { width: 32, height: 32 });
+  assert.equal(intra.blocks.filter((block) => block.intraMode === "I_4x4").length, 16);
+  const inter = buildBlocksFromH264MbDebug(parsed[1], { width: 32, height: 32 });
+  assert.equal(inter.blocks.filter((block) => block.mode === "skip").length, 1);
+});
+
 test("POST /api/block-inspect returns real decoded blocks for H.264, H.265/HEVC, and VP9", async (t) => {
   if (!hasFfmpeg()) {
     t.skip("ffmpeg unavailable");
@@ -70,7 +95,7 @@ test("POST /api/block-inspect returns real decoded blocks for H.264, H.265/HEVC,
       "-hide_banner", "-loglevel", "error", "-y",
       "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=15:duration=0.6",
       "-pix_fmt", "yuv420p",
-      "-c:v", "libx264", "-profile:v", "high", "-g", "10", "-bf", "2",
+      "-c:v", H264_ENCODER, "-profile:v", "high", "-g", "10", "-bf", "2",
       h264Path,
     ], { encoding: "utf8" });
     if (h264Enc.status === 0) {
@@ -187,7 +212,7 @@ test("createFileSnapshotInput indexes raw Annex-B H.264 and HEVC bitstreams with
     const r1 = spawnSync("ffmpeg", [
       "-y", "-hide_banner", "-loglevel", "error",
       "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=25:duration=0.4",
-      "-c:v", "libx264", "-f", "h264", h264Path,
+      "-c:v", H264_ENCODER, "-f", "h264", h264Path,
     ]);
     assert.equal(r1.status, 0);
     const s1 = await createFileSnapshotInput(h264Path, { sourceName: "sample.h264" });
@@ -229,7 +254,7 @@ test("POST /api/analyze-stream creates a disk-backed media session for preview, 
     const enc = spawnSync("ffmpeg", [
       "-y", "-hide_banner", "-loglevel", "error",
       "-f", "lavfi", "-i", "testsrc2=size=192x128:rate=25:duration=0.4",
-      "-c:v", "libx264", "-pix_fmt", "yuv420p", mp4Path,
+      "-c:v", H264_ENCODER, "-pix_fmt", "yuv420p", mp4Path,
     ]);
     assert.equal(enc.status, 0);
     const bytes = await readFile(mp4Path);
@@ -266,7 +291,7 @@ test("POST /api/analyze-stream creates a disk-backed media session for preview, 
     assert.equal(blk.codec, "h264");
     assert.ok(Array.isArray(blk.blocks) && blk.blocks.length > 0);
 
-    const thumbRes = await fetch(`${gui.url}/api/thumbnails?count=4&width=96&session=${sessionId}`, {
+    const thumbRes = await fetch(`${gui.url}/api/thumbnails?count=4&width=96&totalFrames=${report.summary.frameCount}&session=${sessionId}`, {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: "",
@@ -274,6 +299,7 @@ test("POST /api/analyze-stream creates a disk-backed media session for preview, 
     assert.equal(thumbRes.status, 200);
     const thumbs = await thumbRes.json();
     assert.ok(Array.isArray(thumbs.thumbnails) && thumbs.thumbnails.length > 0);
+    assert.equal(thumbs.thumbnails.at(-1).sourceOutputIndex, report.summary.frameCount - 1);
 
     const statsRes = await fetch(`${gui.url}/api/frame-stats?frame=0&session=${sessionId}`, {
       method: "POST",
@@ -300,7 +326,7 @@ test("OpenH264 native H.264 inspector exports real 4x4/8x8 partitions and standa
     const mp4Path = path.join(tmp, "high.mp4");
     execFileSync("ffmpeg", [
       "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=0.4",
-      "-c:v", "libx264", "-profile:v", "high", "-bf", "2", "-movflags", "+faststart", mp4Path,
+      "-c:v", H264_ENCODER, "-profile:v", "high", "-bf", "2", "-movflags", "+faststart", mp4Path,
     ]);
     const buf = await readFile(mp4Path);
     const f0 = await inspectFrameBlocks(buf, 0, { codec: "h264", h264InspectorPath: h264Bin });
@@ -365,11 +391,11 @@ test("GUI large-file streaming supports 30-frame lazy windows, Byte View slices,
     const candPath = path.join(tmp, "long_h264_cand.mp4");
     execFileSync("ffmpeg", [
       "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=25:duration=3.0",
-      "-c:v", "libx264", "-g", "15", "-crf", "24", "-movflags", "+faststart", refPath,
+      "-c:v", H264_ENCODER, "-g", "15", ...(H264_ENCODER === "libx264" ? ["-crf", "24"] : ["-b:v", "500k"]), "-movflags", "+faststart", refPath,
     ]);
     execFileSync("ffmpeg", [
       "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=25:duration=3.0",
-      "-c:v", "libx264", "-g", "15", "-crf", "32", "-movflags", "+faststart", candPath,
+      "-c:v", H264_ENCODER, "-g", "15", ...(H264_ENCODER === "libx264" ? ["-crf", "32"] : ["-b:v", "150k"]), "-movflags", "+faststart", candPath,
     ]);
     const refBytes = await readFile(refPath);
     const candBytes = await readFile(candPath);

@@ -559,7 +559,7 @@ test("block layer controls redraw, preserve explicit boundaries and clean up res
   await canvas.dispatch("click", { clientX: 80, clientY: 20 });
   const sources = node(".preview-caption").nextSibling;
   assert.match(sources.innerHTML, /Predictor 1 ← Frame 0 · shown picture/);
-  assert.match(sources.innerHTML, /R2 → cache slot 0 · header OBU 2/);
+  assert.match(sources.innerHTML, /R1 → cache slot 0 · header OBU 2/);
   assert.match(sources.innerHTML, /Source \(28, 2\)/);
   assert.match(sources.innerHTML, /Overlaps B100/);
   assert.doesNotMatch(sources.innerHTML, /style=/);
@@ -592,11 +592,11 @@ test("block layer controls redraw, preserve explicit boundaries and clean up res
   await node("#mv-toggle").dispatch("change", { target: { checked: true } });
   await node("#block-layer").dispatch("change", { target: { value: "motion" } });
   await canvas.dispatch("click", { clientX: 80, clientY: 20 });
-  assert.match(labelText(), /R2/);
-  assert.match(readout.innerHTML, /MV1 R2: Δx -4, Δy \+2 px/);
+  assert.match(labelText(), /R1/);
+  assert.match(readout.innerHTML, /MV1 R1: Δx -4, Δy \+2 px/);
   await node("#block-filter").dispatch("change", { target: { value: "intra" } });
   assert.equal(app.state.selectedBlock, null);
-  assert.doesNotMatch(readout.innerHTML, /MV1 R2/);
+  assert.doesNotMatch(readout.innerHTML, /MV1 R1/);
   await node("#block-layer").dispatch("change", { target: { value: "qindex" } });
   assert.equal(draws.at(-1).options.layer, "qindex");
   assert.equal(node("#block-borders").disabled, false);
@@ -693,7 +693,7 @@ async function hiddenPictureSample(t) {
   catch (error) { if (error.code !== "ENOENT") throw error; t.skip("local test media is not installed"); return null; }
 }
 
-test("wheel and dropdown zoom update the existing preview, keep inspection state, and reset to Fit", async () => {
+test("Ctrl+wheel and dropdown zoom update the existing preview, keep inspection state, and reset to Fit", async () => {
   let previewRequests = 0;
   const harness = await client(async (url) => {
     if (url === "/api/health") return health();
@@ -730,7 +730,7 @@ test("wheel and dropdown zoom update the existing preview, keep inspection state
   const before = stage.getBoundingClientRect(), point = { x: 230, y: 160 };
   const source = { x: (point.x - before.left) / before.width, y: (point.y - before.top) / before.height };
   let prevented = false;
-  await scroll.dispatch("wheel", { target: scroll, deltaY: -100, deltaMode: 0, clientX: point.x, clientY: point.y, preventDefault() { prevented = true; } });
+  await scroll.dispatch("wheel", { target: scroll, ctrlKey: true, deltaY: -100, deltaMode: 0, clientX: point.x, clientY: point.y, preventDefault() { prevented = true; } });
   const after = stage.getBoundingClientRect();
   assert.equal(prevented, true);
   assert.ok(after.width > before.width);
@@ -959,6 +959,31 @@ test("Frame preview Partition mode renders AV1 tile boundaries, tile badges, and
   assert.doesNotMatch(viewport.innerHTML, /\bstyle=/);
 });
 
+test("H.264 B-frame previews and block requests use presentation order in lazy windows", async () => {
+  const { app, context } = await client(async () => health());
+  Object.assign(app.state, {
+    mediaSessionId: "session-test",
+    selectedFrameId: 1,
+    report: {
+      source: { codec: "h264" },
+      frames: [
+        { frameId: 0, decodeIndex: 0, pts: "300", windowId: "w1", windowLoaded: true, localFrameIndex: 0, headerSummary: { showFrame: true } },
+        { frameId: 1, decodeIndex: 1, pts: "100", windowId: "w1", windowLoaded: true, localFrameIndex: 1, headerSummary: { showFrame: true } },
+        { frameId: 2, decodeIndex: 2, pts: "200", windowId: "w1", windowLoaded: true, localFrameIndex: 2, headerSummary: { showFrame: true } },
+      ],
+      obus: [], syntaxNodes: [],
+    },
+  });
+  assert.equal(vm.runInContext("picturePreviewTarget().requestFrameIndex", context), 0);
+  app.state.selectedFrameId = 0;
+  assert.equal(vm.runInContext("picturePreviewTarget().requestFrameIndex", context), 2);
+  app.state.selectedFrameId = 2;
+  assert.equal(vm.runInContext("picturePreviewTarget().requestFrameIndex", context), 1);
+  app.state.mediaSessionId = null;
+  app.state.selectedFrameId = 1;
+  assert.equal(vm.runInContext("picturePreviewTarget().requestFrameIndex", context), 0);
+});
+
 test("H.264 GUI renders multi-slice 16x16 MB partition, MV fetch, Top-Down SPS/PPS/Slice Inspector, and factual RC", async () => {
   const fetchedUrls = [];
   const harness = await client(async (url) => {
@@ -1048,7 +1073,7 @@ test("H.264 GUI renders multi-slice 16x16 MB partition, MV fetch, Top-Down SPS/P
   assert.match(viewport.innerHTML, /Rate control mode<\/span><b>Unknown<\/b>/);
   assert.match(viewport.innerHTML, /Base QP<\/span><b>24<\/b>/);
 
-  // Switching to Motion (MV) requests FFmpeg codecview overlay
+  // Switching to Motion vectors requests FFmpeg codecview overlay
   app.state.view = "frame";
   app.state.analysisMode = "simple-motion";
   await vm.runInContext("renderFramePreview()", context);
@@ -1168,3 +1193,147 @@ test("H.265/HEVC and VP9 GUI render CTU/SB tile partitions, Top-Down Inspectors,
 
 
 
+
+test("H.264 timeline renders L0/L1 dependencies and POC-aware DPB tables", async () => {
+  const { app, elements, context } = await multiFrameClient();
+  app.state.report.source.codec = "h264";
+  app.state.selectedFrameId = 2;
+  const picture0 = { frameId: 0, obuId: 2, previewFrameId: 0, dpb: { poc: 0, referenceType: "short-term" } };
+  const picture1 = { frameId: 1, obuId: 4, previewFrameId: 1, dpb: { poc: 4, referenceType: "short-term" } };
+  const before = [picture0, picture1];
+  context.referenceStateFor = () => ({
+    codec: "h264", frameId: 2,
+    picture: { frameId: 2, obuId: 9, hidden: false },
+    summary: {
+      frameTypeName: "B", picOrderCnt: 2, dpbSlotCount: 2, refreshFrameFlags: 0,
+      referenceListNames: ["L0[0]", "L1[0]"], referenceFrameIds: [0, 1], referenceSlotIndices: [0, 1],
+    },
+    bindings: [
+      { reference: null, listName: "L0[0]", direction: "forward", slot: 0, frameId: 0, picture: picture0 },
+      { reference: null, listName: "L1[0]", direction: "backward", slot: 1, frameId: 1, picture: picture1 },
+    ],
+    before, after: before.slice(),
+  });
+  app.state.overlay = { frames: [{ frameId: 2, blocks: [{ mode: "inter", refs: [0, 1] }] }] };
+  const timeline = elements.get("timeline");
+  const track = new timeline.constructor(), svg = new timeline.constructor();
+  track.getBoundingClientRect = () => ({ left: 20, width: 270 });
+  const originalQuery = timeline.querySelector.bind(timeline);
+  timeline.querySelector = (selector) => {
+    if (selector === ".timeline-track") return track;
+    if (selector === ".timeline-reference-arcs") return svg;
+    const result = originalQuery(selector);
+    if (result) result.getBoundingClientRect = () => ({ left: 20 + Number(result.dataset.frameId) * 90, width: 86 });
+    return result;
+  };
+  context.requestAnimationFrame = (callback) => { callback(); return 1; };
+  context.cancelAnimationFrame = () => {};
+  vm.runInContext("renderTimeline()", context);
+  const map = elements.get("timeline").nextSibling;
+  assert.match(map.innerHTML, /Reference lists · active entries/);
+  assert.match(map.innerHTML, /L0\[0\]/);
+  assert.match(map.innerHTML, /L1\[0\]/);
+  assert.match(map.innerHTML, /DPB · 2 storage slots/);
+  assert.match(map.innerHTML, /POC 0 · short-term/);
+  assert.match(map.innerHTML, /1 L0 blocks/);
+  assert.match(map.innerHTML, /1 L1 blocks/);
+  assert.match(svg.innerHTML, /F0 · L0/);
+  assert.match(svg.innerHTML, /F1 · L1/);
+  assert.equal((svg.innerHTML.match(/marker-end=/g) ?? []).length, 2);
+});
+
+
+test("lazy window preview mapping includes overlapping pre-roll frames", async () => {
+  const { context, app } = await client(async (url) => url === "/api/health" ? health() : Response.json({}));
+  const frames = Array.from({ length: 65 }, (_, frameId) => ({
+    frameId,
+    decodeIndex: frameId,
+    pts: String(frameId * 256),
+    declaredSize: 10,
+    sampleRange: { start: frameId * 100, length: 10 },
+    payloadRange: { start: frameId * 100, length: 10 },
+    windowId: frameId < 30 ? "w0" : null,
+    windowLoaded: frameId < 30,
+    obuIds: [],
+  }));
+  app.state.mediaSessionId = "session";
+  app.state.report = { source: { codec: "h264" }, frames, obus: [], syntaxNodes: [] };
+  context.payload = {
+    windowId: "w1",
+    startFrame: 0,
+    frames: frames.map((frame, localFrameIndex) => ({
+      frameId: localFrameIndex,
+      pts: frame.pts,
+      headerSummary: { showFrame: true, picOrderCnt: localFrameIndex },
+      sampleRange: { start: localFrameIndex * 20, length: 10 },
+      payloadRange: { start: localFrameIndex * 20, length: 10 },
+    })),
+    obus: [],
+    syntaxNodes: [],
+  };
+  vm.runInContext("mergeSessionWindowPayload(payload)", context);
+  assert.equal(vm.runInContext("frameMediaLocation(31).localPreviewIndex", context), 31);
+  assert.equal(vm.runInContext("frameMediaLocation(36).localPreviewIndex", context), 36);
+  assert.equal(app.state.mediaWindows.get("w1").length, 65);
+  assert.deepEqual(app.state.report.frames[31].sampleRange, { start: 3100, length: 10 });
+  assert.deepEqual(app.state.report.frames[31].clipSampleRange, { start: 620, length: 10 });
+});
+
+
+test("selecting a later lazy frame refreshes Structure Overview with that frame's units", async () => {
+  const result = await multiFrameClient(60);
+  const { app, context, elements } = result;
+  app.state.mediaSessionId = "lazy-session";
+  app.state.report.lazyWindow = { enabled: true, loadedFrames: 30, loadedRanges: [[0, 29]] };
+  for (const frame of app.state.report.frames) {
+    frame.windowLoaded = frame.frameId < 30;
+    if (frame.frameId >= 30) {
+      frame.windowId = null;
+      frame.obuIds = [];
+      frame.headerSummary = { showFrame: true, frameTypeName: "INTER_FRAME" };
+    }
+  }
+  context.fetch = async (url) => {
+    if (!String(url).includes("/api/session-window")) return health();
+    const localFrames = app.state.report.frames.slice(30).map((frame, index) => ({
+      ...frame,
+      frameId: index,
+      obuIds: [index],
+      sampleRange: { start: index * 20, length: 10 },
+      payloadRange: { start: index * 20, length: 10 },
+    }));
+    const obus = localFrames.map((frame) => ({
+      obuId: frame.frameId,
+      frameId: frame.frameId,
+      type: { code: 6, name: "frame" },
+      byteRange: { start: frame.frameId * 20, length: 10 },
+      headerRange: { start: frame.frameId * 20, length: 2 },
+      payloadRange: { start: frame.frameId * 20 + 2, length: 8 },
+      syntaxNodeIds: [],
+      complete: true,
+      frameHeaderSummary: frame.headerSummary,
+    }));
+    return Response.json({ windowId: "w1", startFrame: 30, frames: localFrames, obus, syntaxNodes: [] });
+  };
+  vm.runInContext("selectFrame(45)", context);
+  for (let index = 0; index < 10 && app.state.loadingWindows.size; index += 1) await new Promise(setImmediate);
+  assert.equal(app.state.report.frames[45].windowLoaded, true);
+  assert.match(elements.get("structure-scope-label").textContent, /Frame 45/);
+  assert.match(elements.get("structure-tree").innerHTML, /Frame 45/);
+  assert.doesNotMatch(elements.get("structure-tree").innerHTML, /Frame 0 ·/);
+  assert.equal(app.state.selection.kind, "obu");
+  assert.equal(app.state.report.obus.find((obu) => obu.obuId === app.state.selection.id).frameId, 45);
+});
+
+
+test("Structure overview chart includes frames beyond the initial statistics window", async () => {
+  const { app, context, elements } = await multiFrameClient(60);
+  app.state.report.frameStatistics.points = app.state.report.frameStatistics.points.filter((point) => point.frameId < 30);
+  app.state.selectedFrameId = 45;
+  app.state.view = "overview";
+  vm.runInContext("renderViewport(null, null)", context);
+  const chart = elements.get("viewport-content").innerHTML;
+  assert.match(chart, /data-overview-frame="45"/);
+  assert.match(chart, /data-overview-frame="59"/);
+  assert.match(chart, /data-overview-frame="0"/);
+});

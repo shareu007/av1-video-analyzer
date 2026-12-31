@@ -154,7 +154,7 @@ test("wheel zoom normalizes units, anchors at pointer, and obeys limits", () => 
   const before = stage.getBoundingClientRect();
   const anchor = { x: 340, y: 180 };
   const source = { x: (anchor.x - before.left) / before.width, y: (anchor.y - before.top) / before.height };
-  const event = viewport.emit("wheel", { clientX: anchor.x, clientY: anchor.y, deltaY: -100, deltaMode: 0 });
+  const event = viewport.emit("wheel", { ctrlKey: true, clientX: anchor.x, clientY: anchor.y, deltaY: -100, deltaMode: 0 });
   assert.equal(event.defaultPrevented, true);
   const after = stage.getBoundingClientRect();
   assert.ok(after.width > before.width);
@@ -162,16 +162,16 @@ test("wheel zoom normalizes units, anchors at pointer, and obeys limits", () => 
   assert.ok(Math.abs((anchor.y - after.top) / after.height - source.y) < 1e-9);
   const sizeAfter = (deltaY, deltaMode) => {
     cleanup.zoomTo(1);
-    viewport.emit("wheel", { clientX: anchor.x, clientY: anchor.y, deltaY, deltaMode });
+    viewport.emit("wheel", { ctrlKey: true, clientX: anchor.x, clientY: anchor.y, deltaY, deltaMode });
     return Number.parseFloat(stage.style.width);
   };
   assert.equal(sizeAfter(16, 0), sizeAfter(1, 1));
   assert.equal(sizeAfter(240, 0), sizeAfter(1, 2)); // Page movement is capped.
   cleanup.zoomTo(100);
-  assert.equal(viewport.emit("wheel", { deltaY: -100 }).defaultPrevented, true);
+  assert.equal(viewport.emit("wheel", { ctrlKey: true, deltaY: -100 }).defaultPrevented, true);
   assert.equal(stage.style.width, "4096px");
   cleanup.zoomTo(0.0001);
-  assert.equal(viewport.emit("wheel", { deltaY: 100 }).defaultPrevented, true);
+  assert.equal(viewport.emit("wheel", { ctrlKey: true, deltaY: 100 }).defaultPrevented, true);
   assert.equal(stage.style.width, "2.56px");
   cleanup();
 });
@@ -187,7 +187,7 @@ test("post-zoom ResizeObserver delivery does not undo the anchored transform", (
   try {
     const { viewport, stage } = zoomFixture();
     const cleanup = attachPreviewPan(viewport, { zoom: zoomOptions });
-    const event = viewport.emit("wheel", { deltaY: -120, deltaMode: 0, clientX: 340, clientY: 210 });
+    const event = viewport.emit("wheel", { ctrlKey: true, deltaY: -120, deltaMode: 0, clientX: 340, clientY: 210 });
     assert.equal(event.defaultPrevented, true);
     const translate = stage.style.translate;
     observed.callback([{ target: viewport }]);
@@ -199,12 +199,12 @@ test("post-zoom ResizeObserver delivery does not undo the anchored transform", (
   }
 });
 
-test("wheel ignores browser shortcuts and controls, and cleanup removes it", () => {
+test("wheel requires a zoom modifier, ignores controls, and cleanup removes it", () => {
   const { viewport, stage } = zoomFixture();
   const cleanup = attachPreviewPan(viewport, { zoom: zoomOptions });
   const original = stage.style.width;
-  for (const extra of [{ ctrlKey: true }, { metaKey: true }, { target: { closest: () => "select" } }, { deltaY: 0 }, { deltaY: NaN }]) {
-    const event = viewport.emit("wheel", { deltaY: -100, clientX: 200, clientY: 150, ...extra });
+  for (const extra of [{ ctrlKey: false }, { target: { closest: () => "select" } }, { deltaY: 0 }, { deltaY: NaN }]) {
+    const event = viewport.emit("wheel", { ctrlKey: true, deltaY: -100, clientX: 200, clientY: 150, ...extra });
     assert.equal(event.defaultPrevented, undefined);
     assert.equal(stage.style.width, original);
   }
@@ -212,7 +212,7 @@ test("wheel ignores browser shortcuts and controls, and cleanup removes it", () 
   assert.notEqual(stage.style.width, original);
   cleanup();
   assert.equal(viewport.listeners.get("wheel:false").length, 0);
-  viewport.emit("wheel", { deltaY: -100, clientX: 200, clientY: 150 });
+  viewport.emit("wheel", { ctrlKey: true, deltaY: -100, clientX: 200, clientY: 150 });
   assert.equal(stage.style.width, original);
 });
 

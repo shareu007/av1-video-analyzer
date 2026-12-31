@@ -127,17 +127,28 @@ static void parse_debug_line(LogCaptureState *st, const char *line, size_t len) 
     return;
   }
 
-  /* Parse a macroblock debug row: each cell is 5 chars: "%2d%c%c%c" (e.g. "22X+ ") */
+  /* FFmpeg 8 prefixes each row with a variable-width row coordinate. */
   if (len < 4) return;
   int expected_cols = st->current.mb_cols;
   int cols = 0;
   size_t pos = 0;
+  while (pos + 3 <= len && pos < 16) {
+    char c0 = line[pos];
+    char c1 = line[pos + 1];
+    char c2 = line[pos + 2];
+    if ((c0 == ' ' || c0 == '-' || isdigit((unsigned char)c0))
+        && isdigit((unsigned char)c1) && is_mb_type_char(c2)) break;
+    pos++;
+  }
+  for (size_t i = 0; i < pos; i++) {
+    if (line[i] != ' ' && !isdigit((unsigned char)line[i])) return;
+  }
   MbCell row_tmp[1024];
   while (pos + 3 <= len && cols < 1024) {
     char c0 = line[pos];
     char c1 = line[pos + 1];
     char c2 = line[pos + 2];
-    if (!((c0 == ' ' || isdigit((unsigned char)c0)) && isdigit((unsigned char)c1))) {
+    if (!((c0 == ' ' || c0 == '-' || isdigit((unsigned char)c0)) && isdigit((unsigned char)c1))) {
       return;
     }
     if (!is_mb_type_char(c2)) {
@@ -146,7 +157,7 @@ static void parse_debug_line(LogCaptureState *st, const char *line, size_t len) 
     char c3 = (pos + 3 < len) ? line[pos + 3] : ' ';
     char c4 = (pos + 4 < len) ? line[pos + 4] : ' ';
     if (!is_mb_part_char(c3)) return;
-    int qp = ((c0 == ' ') ? 0 : (c0 - '0') * 10) + (c1 - '0');
+    int qp = (c0 == '-') ? -(c1 - '0') : ((c0 == ' ') ? 0 : (c0 - '0') * 10) + (c1 - '0');
     row_tmp[cols].qp = qp;
     row_tmp[cols].type_ch = c2;
     row_tmp[cols].part_ch = c3;

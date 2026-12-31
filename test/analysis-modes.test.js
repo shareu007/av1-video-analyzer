@@ -11,7 +11,9 @@ test("analysis modes require actual block data and distinguish unsupported decod
   for (const id of ["reconstruction", "deblocking", "sao"]) {
     assert.equal(modes.find((mode) => mode.id === id).available, false, id);
   }
-  assert.match(modes.find((mode) => mode.id === "residuals").note, /Signed residual samples are not available/);
+  assert.match(modes.find((mode) => mode.id === "residuals").note, /not signed residual amplitude/);
+  assert.equal(modes.find((mode) => mode.id === "residuals").label, "Coefficients");
+  assert.equal(modes.find((mode) => mode.id === "yuv").label, "Decoded picture");
   assert.equal(analysisModes([{ coeffNonZero: 10 }], () => false).find((mode) => mode.id === "residuals").available, false);
 });
 

@@ -795,6 +795,9 @@ test("GUI health exposes configured native block inspection", async () => {
     implementation: "ova-native-inspection-worker-v2",
     isolatedProcess: true,
   });
+  assert.equal(health.blockInspectionCodecs.av1, true);
+  assert.equal(health.onDemandBlockInspectionCodecs.av1, false);
+  assert.equal(health.onDemandBlockInspectionCodecs.h264, true);
   server.close();
 });
 
